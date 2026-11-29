@@ -392,8 +392,14 @@ final class FragmentMerger {
 			$id   = (string) $item[$naturalKey];
 			$slot = "\0" . $id;
 			/** @var array<string, mixed> $itemMap */
-			$itemMap        = $item;
-			$indexed[$slot] = $itemMap;
+			$itemMap = $item;
+
+			if (isset($indexed[$slot])) {
+				$itemPath       = $path . '[' . $naturalKey . '=' . $id . ']';
+				$indexed[$slot] = self::mergeMaps($indexed[$slot], $itemMap, $itemPath, $source, $policy, $listMode, $provenance, $conflicts);
+			} else {
+				$indexed[$slot] = $itemMap;
+			}
 		}
 
 		$accumulator = new IndexedList($naturalKey, $indexed);

@@ -292,9 +292,13 @@ final class YamlParser {
 					break;
 				}
 
-				if (!$hasContent && $firstChar === '%' && (str_starts_with($text, '%YAML') || str_starts_with($text, '%TAG'))) {
+				if ($firstChar === '%' && (str_starts_with($text, '%YAML') || str_starts_with($text, '%TAG'))) {
 					if (str_starts_with($text, '%TAG')) {
 						throw new YamlException(sprintf('Line %d: custom %%TAG directives are disallowed in safe YAML mode.', $lineNo));
+					}
+
+					if ($hasContent) {
+						throw new YamlException(sprintf('Line %d: %%YAML directive is not allowed after document content.', $lineNo));
 					}
 
 					$lines[] = [$lineNo, -1, '', $rawLine];
@@ -1420,6 +1424,27 @@ final class YamlParser {
 		}
 
 		if (($first >= '0' && $first <= '9') || $first === '+' || $first === '-' || $first === '.') {
+			if ($first === '.' || (($first === '+' || $first === '-') && strlen($text) >= 2 && $text[1] === '.')) {
+				if ($text === '.nan' || $text === '.NaN' || $text === '.NAN') {
+					return NAN;
+				}
+
+				if (
+					$text === '.inf'
+					|| $text === '.Inf'
+					|| $text === '.INF'
+					|| $text === '+.inf'
+					|| $text === '+.Inf'
+					|| $text === '+.INF'
+				) {
+					return INF;
+				}
+
+				if ($text === '-.inf' || $text === '-.Inf' || $text === '-.INF') {
+					return -INF;
+				}
+			}
+
 			if (preg_match('/^[+-]?(?:0|[1-9][0-9]*)$/D', $text) === 1) {
 				return (int) $text;
 			}

@@ -547,8 +547,8 @@ final class YamlService {
 				try {
 					if ($hadPrevious && is_string($previousContent)) {
 						PathGuard::writeAtomic($targetPath, $previousContent);
-					} else {
-						@unlink($targetPath);
+					} elseif (is_file($targetPath) && !@unlink($targetPath)) {
+						$rollbackErrors[] = sprintf('Rollback failed: unable to delete "%s".', $compiled['outputFile']);
 					}
 				} catch (YamlException $rollbackException) {
 					$rollbackErrors[] = 'Rollback failed: ' . $rollbackException->getMessage();

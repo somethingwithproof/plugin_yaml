@@ -173,5 +173,22 @@ YAML);
 		$this->assertCount(2, $promoted['document']['devices']);
 		$this->assertSame('r1', $promoted['document']['devices'][0]['hostname']);
 		$this->assertSame('r2', $promoted['document']['devices'][1]['hostname']);
+
+		// Reindexing collisions during key promotion must reconcile via merge policy rather than dropping fields.
+		$reindexed = FragmentMerger::mergeFragments(
+			[
+				['source' => '1.yaml', 'data' => ['devices' => [['id' => 'a', 'keep' => 'A'], ['id' => 'b', 'other' => 'B']]]],
+				['source' => '2.yaml', 'data' => ['devices' => [['id' => 'a', 'hostname' => 'shared'], ['id' => 'b', 'hostname' => 'shared']]]],
+				['source' => '3.yaml', 'data' => ['devices' => [['id' => 'c', 'hostname' => 'new']]]],
+			],
+			MergePolicy::OVERLAY,
+			MergePolicy::LIST_MERGE_BY_KEY
+		);
+
+		$this->assertCount(2, $reindexed['document']['devices']);
+		$this->assertSame('shared', $reindexed['document']['devices'][0]['hostname']);
+		$this->assertSame('A', $reindexed['document']['devices'][0]['keep']);
+		$this->assertSame('B', $reindexed['document']['devices'][0]['other']);
+		$this->assertSame('new', $reindexed['document']['devices'][1]['hostname']);
 	}
 }

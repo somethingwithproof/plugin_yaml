@@ -261,8 +261,8 @@ final class YamlEmitter {
 	/**
 	 * Return true when a multiline string can be losslessly represented as a YAML literal block scalar.
 	 *
-	 * Strings containing carriage returns or other control characters must use double-quoted
-	 * escapes because YAML block scalars normalize line breaks and cannot safely carry raw controls.
+	 * Strings containing carriage returns, other control characters, only line breaks, or multiple
+	 * trailing line breaks must use double-quoted escapes so clip/strip chomping never drops data.
 	 *
 	 * @param string $value Candidate string value.
 	 * @return bool
@@ -270,6 +270,8 @@ final class YamlEmitter {
 	private static function canUseBlockScalar(string $value): bool {
 		return str_contains($value, "\n")
 			&& !str_contains($value, "\r")
+			&& !str_ends_with($value, "\n\n")
+			&& trim($value, "\n") !== ''
 			&& preg_match('/[\x00-\x08\x0B-\x1F\x7F]/', $value) !== 1;
 	}
 

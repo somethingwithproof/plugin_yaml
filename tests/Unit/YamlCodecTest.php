@@ -183,6 +183,10 @@ YAML;
 			'ansiEsc'    => "\x1B[31mred\x1B[0m",
 			'controls'   => "\x07\x08\x7F",
 			'listCrlf'   => ["a\r\nb", "\x1Besc"],
+			'multiTrail' => "text\n\n",
+			'onlyLf'     => "\n",
+			'quotedInf'  => '.inf',
+			'quotedNan'  => '.nan',
 		];
 
 		$emitted = YamlEmitter::emit($data, false);
@@ -200,10 +204,25 @@ YAML;
 		$this->assertSame("\x1B[31mred\x1B[0m", $parsed['ansiEsc']);
 		$this->assertSame("\x07\x08\x7F", $parsed['controls']);
 		$this->assertSame(["a\r\nb", "\x1Besc"], $parsed['listCrlf']);
+		$this->assertSame("text\n\n", $parsed['multiTrail']);
+		$this->assertSame("\n", $parsed['onlyLf']);
+		$this->assertSame('.inf', $parsed['quotedInf']);
+		$this->assertSame('.nan', $parsed['quotedNan']);
 
-		$this->assertSame(".nan\n", YamlEmitter::emit(NAN));
-		$this->assertSame(".inf\n", YamlEmitter::emit(INF));
-		$this->assertSame("-.inf\n", YamlEmitter::emit(-INF));
+		$emittedNan = YamlEmitter::emit(NAN);
+		$emittedInf = YamlEmitter::emit(INF);
+		$emittedNeg = YamlEmitter::emit(-INF);
+		$this->assertSame(".nan\n", $emittedNan);
+		$this->assertSame(".inf\n", $emittedInf);
+		$this->assertSame("-.inf\n", $emittedNeg);
+
+		$parsedNan = YamlParser::parse($emittedNan);
+		$this->assertIsFloat($parsedNan);
+		$this->assertNan($parsedNan);
+		$this->assertSame(INF, YamlParser::parse($emittedInf));
+		$this->assertSame(-INF, YamlParser::parse($emittedNeg));
+		$this->assertSame(INF, YamlParser::parse("+.inf\n"));
+		$this->assertSame('.inf', YamlParser::parse('".inf"' . "\n"));
 
 		// NUL emitted in quoted escape must still be rejected on parse.
 		$withNull = YamlEmitter::emit(['bad' => "a\0b"]);
@@ -271,6 +290,8 @@ YAML;
 			"k: 'one' 'two'",
 			'bad: "\uD800"',
 			'bad: "\x00"',
+			"key: val\n%TAG !custom! tag:evil.example,2026:",
+			"key: val\n%YAML 1.2",
 		] as $invalid) {
 			try {
 				YamlParser::parseMap($invalid . "\n");

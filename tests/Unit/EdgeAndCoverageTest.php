@@ -406,9 +406,8 @@ final class EdgeAndCoverageTest extends TestCase {
 		$cactiRoot = $root . '/cacti';
 		mkdir($cactiRoot . '/resource/snmp_queries', 0750, true);
 
-		$queryA = $root . '/query_a.yaml';
-		$queryB = $root . '/query_b.yaml';
-		file_put_contents($queryA, <<<'YAML'
+		$queryFile  = $root . '/query.yaml';
+		$queryYamlA = <<<'YAML'
 apiVersion: cacti.yaml/v1
 kind: SnmpDataQuery
 metadata:
@@ -431,8 +430,8 @@ spec:
       source: value
       direction: input
       oid: .1.3.6.1.2.1.31.1.1.1.1
-YAML);
-		file_put_contents($queryB, <<<'YAML'
+YAML;
+		$queryYamlB = <<<'YAML'
 apiVersion: cacti.yaml/v1
 kind: SnmpDataQuery
 metadata:
@@ -455,54 +454,75 @@ spec:
       source: value
       direction: input
       oid: .1.3.6.1.2.1.2.2.1.1
-YAML);
+YAML;
 
-		$lfFile    = $root . '/lf.yaml';
-		$crlfFile  = $root . '/crlf.yaml';
-		$floatFile = $root . '/float.yaml';
-		file_put_contents($lfFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1\n");
-		file_put_contents($crlfFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\r\\nb\"\n  num: 1\n");
-		file_put_contents($floatFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1.0\n");
+		$configFile = $root . '/config.yaml';
 
 		try {
 			$settings = new Settings([], MergePolicy::STRICT, $root, false);
 			$repo     = new YamlStateRepository(false);
 			$service  = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2));
 
-			// 1. Reordering spec.fields must change planHash.
-			$dryA = $service->reload($queryA, true);
-			$dryB = $service->reload($queryB, true);
+			// 1. Reordering spec.fields in place at the same path must change planHash while unchanged rereads stay identical.
+			file_put_contents($queryFile, $queryYamlA);
+			$dryA  = $service->reload($queryFile, true);
+			$dryA2 = $service->reload($queryFile, true);
 			$this->assertTrue($dryA['succeeded']);
+			$this->assertSame($dryA['planHash'], $dryA2['planHash']);
+
+			file_put_contents($queryFile, $queryYamlB);
+			$dryB = $service->reload($queryFile, true);
 			$this->assertTrue($dryB['succeeded']);
 			$this->assertNotSame($dryA['planHash'], $dryB['planHash']);
 
-			// 2. LF vs CRLF and int 1 vs float 1.0 must each change planHash.
-			$hashLf    = $service->mergeSources($lfFile)['planHash'];
-			$hashCrlf  = $service->mergeSources($crlfFile)['planHash'];
-			$hashFloat = $service->mergeSources($floatFile)['planHash'];
+			// Restore version A at $queryFile for subsequent reload checks.
+			file_put_contents($queryFile, $queryYamlA);
+
+			// 2. Editing LF vs CRLF and int 1 vs float 1.0 at the same path must each change planHash.
+			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1\n");
+			$hashLf  = $service->mergeSources($configFile)['planHash'];
+			$hashLf2 = $service->mergeSources($configFile)['planHash'];
+			$this->assertSame($hashLf, $hashLf2);
+
+			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\r\\nb\"\n  num: 1\n");
+			$hashCrlf = $service->mergeSources($configFile)['planHash'];
 			$this->assertNotSame($hashLf, $hashCrlf);
+
+			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1.0\n");
+			$hashFloat = $service->mergeSources($configFile)['planHash'];
 			$this->assertNotSame($hashLf, $hashFloat);
 
 			// 3. Confirmed Data Query reload with empty or missing cactiBasePath must fail.
 			$noBaseService = new YamlService($settings, $repo, '', dirname(__DIR__, 2));
-			$failedNoBase  = $noBaseService->reload($queryA, false, $dryA['planHash']);
+			$failedNoBase  = $noBaseService->reload($queryFile, false, $dryA['planHash']);
 			$this->assertFalse($failedNoBase['succeeded']);
 			$this->assertStringContainsString('Cacti base directory', $failedNoBase['message']);
 
 			// Generic CactiConfig standalone reload still succeeds without cactiBasePath.
-			$genericDry = $noBaseService->reload($lfFile, true);
-			$this->assertTrue($noBaseService->reload($lfFile, false, $genericDry['planHash'])['succeeded']);
+			$genericDry = $noBaseService->reload($configFile, true);
+			$this->assertTrue($noBaseService->reload($configFile, false, $genericDry['planHash'])['succeeded']);
 
-			// 4. Failed upsertQuery must roll back existing XML file contents and fail reload.
+			// 4. Failed upsertQuery must roll back existing XML file contents after XML was actually written.
 			$targetXml = $cactiRoot . '/resource/snmp_queries/order_test.xml';
 			file_put_contents($targetXml, '<interface><name>Previous</name></interface>');
 
-			$failingDb = new class {
+			$failingDb = new class($targetXml) {
 				/** @var list<array<string, mixed>> */
 				public array $audits = [];
 
+				/** @var list<?string> */
+				public array $writtenXmlSnapshots = [];
+
 				/**
-				 * Fail plugin_yaml_queries writes while recording audit entries.
+				 * Construct a DB mock capturing XML on disk at the moment tracking runs.
+				 *
+				 * @param string $targetXml Expected compiled XML destination path.
+				 */
+				public function __construct(private readonly string $targetXml) {
+				}
+
+				/**
+				 * Fail plugin_yaml_queries writes while recording written XML snapshots and audit entries.
 				 *
 				 * @param string $sql Query string.
 				 * @param array<int, mixed> $params Bound parameters.
@@ -510,6 +530,9 @@ YAML);
 				 */
 				public function execute(string $sql, array $params): bool {
 					if (str_contains($sql, 'INTO plugin_yaml_queries')) {
+						$raw                         = is_file($this->targetXml) ? file_get_contents($this->targetXml) : false;
+						$this->writtenXmlSnapshots[] = is_string($raw) ? $raw : null;
+
 						return false;
 					}
 
@@ -522,15 +545,21 @@ YAML);
 			};
 			$GLOBALS['__yaml_db_mock'] = $failingDb;
 
-			$failedExisting = $service->reload($queryA, false, $dryA['planHash']);
+			$failedExisting = $service->reload($queryFile, false, $dryA['planHash']);
 			$this->assertFalse($failedExisting['succeeded']);
+			$this->assertCount(1, $failingDb->writtenXmlSnapshots);
+			$this->assertIsString($failingDb->writtenXmlSnapshots[0]);
+			$this->assertStringContainsString('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>', $failingDb->writtenXmlSnapshots[0]);
 			$this->assertSame('<interface><name>Previous</name></interface>', file_get_contents($targetXml));
 			$this->assertSame('failed', $failingDb->audits[0]['status'] ?? '');
 
 			// 5. Failed upsertQuery on a brand-new file must remove the newly written XML file.
 			unlink($targetXml);
-			$failedNew = $service->reload($queryA, false, $dryA['planHash']);
+			$failedNew = $service->reload($queryFile, false, $dryA['planHash']);
 			$this->assertFalse($failedNew['succeeded']);
+			$this->assertCount(2, $failingDb->writtenXmlSnapshots);
+			$this->assertIsString($failingDb->writtenXmlSnapshots[1]);
+			$this->assertStringContainsString('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>', $failingDb->writtenXmlSnapshots[1]);
 			$this->assertFileDoesNotExist($targetXml);
 			$this->assertSame('failed', $failingDb->audits[1]['status'] ?? '');
 		} finally {
