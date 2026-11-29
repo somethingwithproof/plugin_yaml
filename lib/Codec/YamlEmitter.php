@@ -116,7 +116,7 @@ final class YamlEmitter {
 
 		foreach ($list as $item) {
 			if (!is_array($item)) {
-				if (is_string($item) && str_contains($item, "\n")) {
+				if (is_string($item) && self::canUseBlockScalar($item)) {
 					$out[] = $prefix . '- ' . self::formatBlockString($item, $indent + 2);
 				} else {
 					$out[] = $prefix . '- ' . self::formatScalar($item, $indent + 2);
@@ -165,7 +165,7 @@ final class YamlEmitter {
 			$encodedKey = self::formatKey((string) $key);
 
 			if (!is_array($val)) {
-				if (is_string($val) && str_contains($val, "\n")) {
+				if (is_string($val) && self::canUseBlockScalar($val)) {
 					$out[] = $prefix . $encodedKey . ': ' . self::formatBlockString($val, $indent + 2);
 				} else {
 					$out[] = $prefix . $encodedKey . ': ' . self::formatScalar($val, $indent + 2);
@@ -230,7 +230,15 @@ final class YamlEmitter {
 		}
 
 		if (is_float($value)) {
-			$formatted = json_encode($value);
+			if (is_nan($value)) {
+				return '.nan';
+			}
+
+			if (is_infinite($value)) {
+				return $value > 0 ? '.inf' : '-.inf';
+			}
+
+			$formatted = json_encode($value, JSON_PRESERVE_ZERO_FRACTION);
 
 			return is_string($formatted) ? $formatted : (string) $value;
 		}
@@ -239,7 +247,7 @@ final class YamlEmitter {
 			return self::quoteString('');
 		}
 
-		if (str_contains($value, "\n")) {
+		if (self::canUseBlockScalar($value)) {
 			return self::formatBlockString($value, $indent);
 		}
 
@@ -251,19 +259,33 @@ final class YamlEmitter {
 	}
 
 	/**
+	 * Return true when a multiline string can be losslessly represented as a YAML literal block scalar.
+	 *
+	 * Strings containing carriage returns or other control characters must use double-quoted
+	 * escapes because YAML block scalars normalize line breaks and cannot safely carry raw controls.
+	 *
+	 * @param string $value Candidate string value.
+	 * @return bool
+	 */
+	private static function canUseBlockScalar(string $value): bool {
+		return str_contains($value, "\n")
+			&& !str_contains($value, "\r")
+			&& preg_match('/[\x00-\x08\x0B-\x1F\x7F]/', $value) !== 1;
+	}
+
+	/**
 	 * Render a multiline string using YAML literal block scalar syntax.
 	 *
-	 * @param string $value Multiline string.
+	 * @param string $value Multiline string without carriage returns or control characters.
 	 * @param int $indent Indentation in spaces for body lines.
 	 * @return string Block scalar YAML representation.
 	 */
 	private static function formatBlockString(string $value, int $indent): string {
-		$normalized = str_contains($value, "\r") ? str_replace(["\r\n", "\r"], "\n", $value) : $value;
-		$hasTrail   = str_ends_with($normalized, "\n");
-		$body       = $hasTrail ? substr($normalized, 0, -1) : $normalized;
-		$header     = $hasTrail ? '|' : '|-';
-		$pad        = str_repeat(' ', $indent);
-		$lines      = explode("\n", $body);
+		$hasTrail = str_ends_with($value, "\n");
+		$body     = $hasTrail ? substr($value, 0, -1) : $value;
+		$header   = $hasTrail ? '|' : '|-';
+		$pad      = str_repeat(' ', $indent);
+		$lines    = explode("\n", $body);
 
 		foreach ($lines as $i => $line) {
 			if ($line !== '') {
@@ -329,9 +351,14 @@ final class YamlEmitter {
 	private static function quoteString(string $value): string {
 		if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
 			$escaped = str_replace(
-				['\\', '"', "\n", "\r", "\t"],
-				['\\\\', '\\"', '\\n', '\\r', '\\t'],
+				['\\', '"', "\n", "\r", "\t", "\0"],
+				['\\\\', '\\"', '\\n', '\\r', '\\t', '\\0'],
 				$value
+			);
+			$escaped = (string) preg_replace_callback(
+				'/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/',
+				static fn (array $m): string => sprintf('\\x%02X', ord($m[0])),
+				$escaped
 			);
 
 			return '"' . $escaped . '"';

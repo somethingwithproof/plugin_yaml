@@ -167,4 +167,117 @@ YAML;
 		$this->expectException(YamlException::class);
 		YamlParser::parseMap("- one\n- two\n");
 	}
+
+	/**
+	 * Verify float zero-fraction preservation, CRLF preservation, and control-byte escaping round-trip cleanly.
+	 *
+	 * @return void
+	 */
+	public function testEmitterPreservesFloatZeroFractionCrlfAndControlChars(): void {
+		$data = [
+			'wholeFloat' => 1.0,
+			'zeroFloat'  => 0.0,
+			'wholeInt'   => 1,
+			'crlf'       => "line1\r\nline2\r\n",
+			'crOnly'     => "before\rafter",
+			'ansiEsc'    => "\x1B[31mred\x1B[0m",
+			'controls'   => "\x07\x08\x7F",
+			'listCrlf'   => ["a\r\nb", "\x1Besc"],
+		];
+
+		$emitted = YamlEmitter::emit($data, false);
+		$this->assertStringContainsString('wholeFloat: 1.0', $emitted);
+		$this->assertStringContainsString('zeroFloat: 0.0', $emitted);
+		$this->assertStringContainsString('\r\n', $emitted);
+		$this->assertStringContainsString('\x1B', $emitted);
+
+		$parsed = YamlParser::parseMap($emitted);
+		$this->assertSame(1.0, $parsed['wholeFloat']);
+		$this->assertSame(0.0, $parsed['zeroFloat']);
+		$this->assertSame(1, $parsed['wholeInt']);
+		$this->assertSame("line1\r\nline2\r\n", $parsed['crlf']);
+		$this->assertSame("before\rafter", $parsed['crOnly']);
+		$this->assertSame("\x1B[31mred\x1B[0m", $parsed['ansiEsc']);
+		$this->assertSame("\x07\x08\x7F", $parsed['controls']);
+		$this->assertSame(["a\r\nb", "\x1Besc"], $parsed['listCrlf']);
+
+		$this->assertSame(".nan\n", YamlEmitter::emit(NAN));
+		$this->assertSame(".inf\n", YamlEmitter::emit(INF));
+		$this->assertSame("-.inf\n", YamlEmitter::emit(-INF));
+
+		// NUL emitted in quoted escape must still be rejected on parse.
+		$withNull = YamlEmitter::emit(['bad' => "a\0b"]);
+		$this->expectException(YamlException::class);
+		YamlParser::parseMap($withNull);
+	}
+
+	/**
+	 * Verify indented markers/directives inside block scalars, keep-chomping EOF handling,
+	 * quoted merge keys, plain-scalar quotes, strict !!bool, quoted trailing garbage, and UTF-8 hex escapes.
+	 *
+	 * @return void
+	 */
+	public function testParserHandlesEdgeCasesCorrectly(): void {
+		// Indented ..., ---, and %TAG inside a literal block must remain block content.
+		$blockYaml = <<<'YAML'
+note: |
+  first
+  ...
+  ---
+  %TAG !custom! tag:example.com,2026:
+  %YAML 1.2
+  last
+after: ok
+YAML;
+		$blockDoc = YamlParser::parseMap($blockYaml . "\n");
+		$this->assertSame("first\n...\n---\n%TAG !custom! tag:example.com,2026:\n%YAML 1.2\nlast\n", $blockDoc['note']);
+		$this->assertSame('ok', $blockDoc['after']);
+
+		// Quoted "<<" and '<<' must be stored as literal keys in both block and flow mappings.
+		$mergeLiteral = YamlParser::parseMap("\"<<\": blockLabel\nflow: {'<<': flowLabel, \"<<\": flowOverride}\n");
+		$this->assertSame('blockLabel', $mergeLiteral['<<']);
+		$this->assertSame('flowOverride', $mergeLiteral['flow']['<<']);
+
+		// Keep-chomping (|+) must not count the explode() EOF split sentinel as an extra blank line.
+		$this->assertSame(['k' => "text\n"], YamlParser::parseMap("k: |+\n  text\n"));
+		$this->assertSame(['k' => "text\n\n"], YamlParser::parseMap("k: |+\n  text\n\n"));
+		$this->assertSame(['k' => 'text'], YamlParser::parseMap("k: |+\n  text"));
+
+		// Apostrophes and quotes inside plain scalars must be treated as content.
+		$plainQuotes = YamlParser::parseMap("list: [don't, stop, 'it''s, quoted']\nmsg: don't # note\ndon't: ok\n");
+		$this->assertSame(["don't", 'stop', "it's, quoted"], $plainQuotes['list']);
+		$this->assertSame("don't", $plainQuotes['msg']);
+		$this->assertSame('ok', $plainQuotes["don't"]);
+
+		// \x and \u escapes must both decode as UTF-8 Unicode code points.
+		$utf8 = YamlParser::parseMap("hex: \"\\xE9\"\nuni: \"\\u00E9\"\nsnow: \"\\u2603\"\n");
+		$this->assertSame('é', $utf8['hex']);
+		$this->assertSame('é', $utf8['uni']);
+		$this->assertSame('☃', $utf8['snow']);
+
+		// Explicit !!bool accepts canonical spellings and rejects invalid ones.
+		$bools = YamlParser::parseMap("a: !!bool true\nb: !!bool \"false\"\nc: !!bool \"0\"\nd: !!bool 1\n");
+		$this->assertTrue($bools['a']);
+		$this->assertFalse($bools['b']);
+		$this->assertFalse($bools['c']);
+		$this->assertTrue($bools['d']);
+
+		foreach ([
+			'flag: !!bool maybe',
+			'flag: !!bool 2',
+			'k: "one" "two"',
+			'k: "one\n" "two"',
+			'k: "one\"two" "three"',
+			"k: 'one' 'two'",
+			'bad: "\uD800"',
+			'bad: "\x00"',
+		] as $invalid) {
+			try {
+				YamlParser::parseMap($invalid . "\n");
+				$this->fail('Expected YamlException for: ' . $invalid);
+			} catch (YamlException $e) {
+				$this->assertNotEmpty($e->getMessage());
+			}
+		}
+	}
 }

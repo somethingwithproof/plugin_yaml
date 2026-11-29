@@ -91,6 +91,11 @@ final class YamlParser {
 	private int $lineCount = 0;
 
 	/**
+	 * Whether the last preprocessed line was terminated by a line break.
+	 */
+	private bool $hasFinalNewline = false;
+
+	/**
 	 * Current cursor position in $this->lines.
 	 */
 	private int $pos = 0;
@@ -118,11 +123,11 @@ final class YamlParser {
 	private array $anchors = [];
 
 	/**
-	 * Cached node counts per anchor name to keep repeated alias dereferences O(1).
+	 * Cached node count and relative nesting depth per anchor name to keep repeated alias dereferences O(1).
 	 *
-	 * @var array<string, int>
+	 * @var array<string, array{nodes: int, depth: int}>
 	 */
-	private array $anchorNodeCounts = [];
+	private array $anchorStats = [];
 
 	/**
 	 * Maximum document bytes configured for this parser instance.
@@ -219,25 +224,27 @@ final class YamlParser {
 			$input = substr($input, 3);
 		}
 
-		$this->lines            = [];
-		$this->lineCount        = 0;
-		$this->pos              = 0;
-		$this->keyCount         = 0;
-		$this->literalNodes     = 0;
-		$this->expandedNodes    = 0;
-		$this->anchors          = [];
-		$this->anchorNodeCounts = [];
+		$this->lines           = [];
+		$this->lineCount       = 0;
+		$this->hasFinalNewline = false;
+		$this->pos             = 0;
+		$this->keyCount        = 0;
+		$this->literalNodes    = 0;
+		$this->expandedNodes   = 0;
+		$this->anchors         = [];
+		$this->anchorStats     = [];
 
-		$normalized = str_contains($input, "\r") ? str_replace(["\r\n", "\r"], "\n", $input) : $input;
-		$rawLines   = explode("\n", $normalized);
-		$inDoc      = false;
-		$hasContent = false;
-		$lines      = [];
+		$normalized            = str_contains($input, "\r") ? str_replace(["\r\n", "\r"], "\n", $input) : $input;
+		$this->hasFinalNewline = str_ends_with($normalized, "\n");
+		$rawLines              = explode("\n", $this->hasFinalNewline ? substr($normalized, 0, -1) : $normalized);
+		$inDoc                 = false;
+		$hasContent            = false;
+		$lines                 = [];
 
 		foreach ($rawLines as $idx => $rawLine) {
-			$lineNo  = $idx + 1;
-			$len     = strlen($rawLine);
-			$indent  = strspn($rawLine, ' ');
+			$lineNo = $idx + 1;
+			$len    = strlen($rawLine);
+			$indent = strspn($rawLine, ' ');
 
 			if ($indent === $len) {
 				$lines[] = [$lineNo, -1, '', $rawLine];
@@ -265,29 +272,35 @@ final class YamlParser {
 
 			$text = $indent === 0 ? $rawLine : substr($rawLine, $indent);
 
-			if ($firstChar === '-' && ($text === '---' || str_starts_with($text, '--- ') || trim($text) === '---')) {
-				if ($inDoc && $hasContent) {
-					throw new YamlException(sprintf('Line %d: multi-document YAML streams are not permitted here.', $lineNo));
+			// Document markers and directives are only valid at column 0 in YAML 1.2;
+			// indented occurrences (such as inside block scalars) remain literal content.
+			if ($indent === 0) {
+				if ($firstChar === '-' && ($text === '---' || str_starts_with($text, '--- ') || trim($text) === '---')) {
+					if ($inDoc && $hasContent) {
+						throw new YamlException(sprintf('Line %d: multi-document YAML streams are not permitted here.', $lineNo));
+					}
+
+					$inDoc   = true;
+					$lines[] = [$lineNo, -1, '', $rawLine];
+
+					continue;
 				}
 
-				$inDoc   = true;
-				$lines[] = [$lineNo, -1, '', $rawLine];
+				if ($firstChar === '.' && ($text === '...' || str_starts_with($text, '... ') || trim($text) === '...')) {
+					$this->hasFinalNewline = true;
 
-				continue;
-			}
-
-			if ($firstChar === '.' && ($text === '...' || trim($text) === '...')) {
-				break;
-			}
-
-			if ($firstChar === '%' && (str_starts_with($text, '%YAML') || str_starts_with($text, '%TAG'))) {
-				if (str_starts_with($text, '%TAG')) {
-					throw new YamlException(sprintf('Line %d: custom %%TAG directives are disallowed in safe YAML mode.', $lineNo));
+					break;
 				}
 
-				$lines[] = [$lineNo, -1, '', $rawLine];
+				if (!$hasContent && $firstChar === '%' && (str_starts_with($text, '%YAML') || str_starts_with($text, '%TAG'))) {
+					if (str_starts_with($text, '%TAG')) {
+						throw new YamlException(sprintf('Line %d: custom %%TAG directives are disallowed in safe YAML mode.', $lineNo));
+					}
 
-				continue;
+					$lines[] = [$lineNo, -1, '', $rawLine];
+
+					continue;
+				}
 			}
 
 			$inDoc      = true;
@@ -443,7 +456,7 @@ final class YamlParser {
 
 			if ($anchor !== null) {
 				$this->anchors[$anchor] = $item;
-				unset($this->anchorNodeCounts[$anchor]);
+				unset($this->anchorStats[$anchor]);
 			}
 
 			$items[] = $item;
@@ -540,10 +553,10 @@ final class YamlParser {
 
 			if ($anchor !== null) {
 				$this->anchors[$anchor] = $val;
-				unset($this->anchorNodeCounts[$anchor]);
+				unset($this->anchorStats[$anchor]);
 			}
 
-			if ($key === '<<') {
+			if ($rawKey === '<<') {
 				$map = $this->applyMergeKey($map, $val, $line[0]);
 			} else {
 				$map[$key] = $val;
@@ -644,6 +657,7 @@ final class YamlParser {
 			$this->pos++;
 		}
 
+		$terminated    = ($this->pos < $count) || $this->hasFinalNewline;
 		$trailingEmpty = 0;
 
 		while ($collected !== [] && $collected[count($collected) - 1] === '') {
@@ -662,10 +676,16 @@ final class YamlParser {
 		}
 
 		if ($chomping === '+') {
-			return $result . ($collected !== [] ? "\n" : '') . str_repeat("\n", $trailingEmpty);
+			if ($trailingEmpty > 0) {
+				$trailingNewlines = $terminated ? $trailingEmpty : ($trailingEmpty - 1);
+
+				return $result . ($collected !== [] ? "\n" : '') . str_repeat("\n", $trailingNewlines);
+			}
+
+			return $result . ($collected !== [] && $terminated ? "\n" : '');
 		}
 
-		return $result === '' ? '' : $result . "\n";
+		return $result === '' ? '' : (($terminated || $trailingEmpty > 0) ? $result . "\n" : $result);
 	}
 
 	/**
@@ -727,7 +747,7 @@ final class YamlParser {
 		if ($trimmed === '') {
 			$result = null;
 		} elseif (str_starts_with($trimmed, '*')) {
-			$result = $this->resolveAlias(substr($trimmed, 1), $lineNo);
+			$result = $this->resolveAlias(substr($trimmed, 1), $lineNo, $depth);
 		} elseif (str_starts_with($trimmed, '[')) {
 			$result = $this->parseFlowSequence($trimmed, $lineNo, $depth);
 		} elseif (str_starts_with($trimmed, '{')) {
@@ -744,7 +764,7 @@ final class YamlParser {
 
 		if ($anchor !== null) {
 			$this->anchors[$anchor] = $result;
-			unset($this->anchorNodeCounts[$anchor]);
+			unset($this->anchorStats[$anchor]);
 		}
 
 		return $result;
@@ -822,10 +842,11 @@ final class YamlParser {
 			}
 
 			$this->recordLiteralNode();
-			$key = $this->parseMappingKey(trim(substr($part, 0, $colon)), $lineNo);
-			$val = $this->parseInlineValue(trim(substr($part, $colon + 1)), $lineNo, $depth + 1);
+			$rawKey = trim(substr($part, 0, $colon));
+			$key    = $this->parseMappingKey($rawKey, $lineNo);
+			$val    = $this->parseInlineValue(trim(substr($part, $colon + 1)), $lineNo, $depth + 1);
 
-			if ($key === '<<') {
+			if ($rawKey === '<<') {
 				$map = $this->applyMergeKey($map, $val, $lineNo);
 			} else {
 				$map[$key] = $val;
@@ -845,13 +866,15 @@ final class YamlParser {
 	 * @throws YamlException On unbalanced quotes or delimiters.
 	 */
 	private function splitFlowItems(string $inner, int $lineNo): array {
-		$items    = [];
-		$start    = 0;
-		$len      = strlen($inner);
-		$inSingle = false;
-		$inDouble = false;
-		$brackets = 0;
-		$braces   = 0;
+		$items          = [];
+		$start          = 0;
+		$len            = strlen($inner);
+		$inSingle       = false;
+		$inDouble       = false;
+		$expectingToken = true;
+		$inPrefix       = false;
+		$brackets       = 0;
+		$braces         = 0;
 
 		for ($i = 0; $i < $len; $i++) {
 			$ch = $inner[$i];
@@ -878,18 +901,54 @@ final class YamlParser {
 				continue;
 			}
 
-			if ($ch === "'") {
-				$inSingle = true;
-			} elseif ($ch === '"') {
-				$inDouble = true;
-			} elseif ($ch === '[') {
+			if ($inPrefix) {
+				if ($ch === ' ' || $ch === "\t") {
+					$inPrefix       = false;
+					$expectingToken = true;
+				}
+
+				continue;
+			}
+
+			if ($expectingToken) {
+				if ($ch === ' ' || $ch === "\t") {
+					continue;
+				}
+
+				if ($ch === "'") {
+					$inSingle       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '"') {
+					$inDouble       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '&' || $ch === '!') {
+					$inPrefix       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+			}
+
+			if ($ch === '[') {
 				$brackets++;
+				$expectingToken = true;
 			} elseif ($ch === ']') {
 				$brackets--;
+				$expectingToken = false;
 			} elseif ($ch === '{') {
 				$braces++;
+				$expectingToken = true;
 			} elseif ($ch === '}') {
 				$braces--;
+				$expectingToken = false;
 			} elseif ($ch === ',' && $brackets === 0 && $braces === 0) {
 				$trimmed = trim(substr($inner, $start, $i - $start));
 
@@ -897,7 +956,14 @@ final class YamlParser {
 					$items[] = $trimmed;
 				}
 
-				$start = $i + 1;
+				$start          = $i + 1;
+				$expectingToken = true;
+			} elseif ($ch === ',') {
+				$expectingToken = true;
+			} elseif ($ch === ':' && ($i + 1 === $len || $inner[$i + 1] === ' ' || $inner[$i + 1] === "\t" || $inner[$i + 1] === '"' || $inner[$i + 1] === "'" || $inner[$i + 1] === '[' || $inner[$i + 1] === '{')) {
+				$expectingToken = true;
+			} else {
+				$expectingToken = false;
 			}
 		}
 
@@ -976,14 +1042,16 @@ final class YamlParser {
 	}
 
 	/**
-	 * Resolve a YAML alias (*name) while enforcing billion-laughs expansion ceilings.
+	 * Resolve a YAML alias (*name) while enforcing billion-laughs expansion and depth ceilings.
 	 *
 	 * @param string $name Anchor name referenced by alias.
 	 * @param int $lineNo Source line number.
+	 * @param int $depth Current nesting depth at the alias use site.
 	 * @return mixed Cloned value from the anchor table.
-	 * @throws YamlException When the alias is unknown or exceeds expansion budgets.
+	 * @throws YamlException When the alias is unknown or exceeds depth or expansion budgets.
 	 */
-	private function resolveAlias(string $name, int $lineNo): mixed {
+	private function resolveAlias(string $name, int $lineNo, int $depth): mixed {
+		$this->assertDepth($depth);
 		$name = trim($name);
 
 		if (!array_key_exists($name, $this->anchors)) {
@@ -991,8 +1059,9 @@ final class YamlParser {
 		}
 
 		$value = $this->anchors[$name];
-		$cost  = $this->anchorNodeCounts[$name] ??= $this->countNodes($value, 0);
-		$this->expandedNodes += $cost;
+		$stats = $this->anchorStats[$name] ??= $this->measureValue($value, 0);
+		$this->assertDepth($depth + $stats['depth']);
+		$this->expandedNodes += $stats['nodes'];
 
 		$totalNodes = $this->literalNodes + $this->expandedNodes;
 		$baseline   = max(1, $this->literalNodes);
@@ -1005,31 +1074,39 @@ final class YamlParser {
 	}
 
 	/**
-	 * Count nodes inside an anchored value to bound alias expansion cost.
+	 * Measure total node count and relative nesting depth inside an anchored value.
 	 *
 	 * @param mixed $value Anchored scalar or container.
-	 * @param int $depth Current recursion depth.
-	 * @return int Node count.
+	 * @param int $depth Current recursion depth relative to the anchor root.
+	 * @return array{nodes: int, depth: int} Node count and relative nesting depth.
 	 * @throws YamlException When expanded structure exceeds maximum depth or node ceiling.
 	 */
-	private function countNodes(mixed $value, int $depth): int {
+	private function measureValue(mixed $value, int $depth): array {
 		$this->assertDepth($depth);
 
-		if (!is_array($value)) {
-			return 1;
+		if (!is_array($value) || $value === []) {
+			return ['nodes' => 1, 'depth' => 0];
 		}
 
-		$count = 1;
+		$count         = 1;
+		$maxChildDepth = 0;
 
 		foreach ($value as $child) {
-			$count += $this->countNodes($child, $depth + 1);
+			$childStats = $this->measureValue($child, $depth + 1);
+			$count += $childStats['nodes'];
 
 			if ($count > self::MAX_TOTAL_NODES) {
 				throw new YamlException('YAML alias expansion exceeded maximum node count.');
 			}
+
+			$childDepth = $childStats['depth'] + 1;
+
+			if ($childDepth > $maxChildDepth) {
+				$maxChildDepth = $childDepth;
+			}
 		}
 
-		return $count;
+		return ['nodes' => $count, 'depth' => $maxChildDepth];
 	}
 
 	/**
@@ -1049,15 +1126,55 @@ final class YamlParser {
 		$short = str_starts_with($tag, 'tag:yaml.org,2002:') ? '!!' . substr($tag, 18) : $tag;
 
 		return match ($short) {
-			'!!str' => is_scalar($value) ? (string) $value : ($value === null ? '' : throw new YamlException(sprintf('Line %d: cannot coerce non-scalar to !!str.', $lineNo))),
-			'!!int' => is_int($value) ? $value : (is_scalar($value) && is_numeric((string) $value) ? (int) $value : throw new YamlException(sprintf('Line %d: invalid !!int value.', $lineNo))),
+			'!!str'   => is_scalar($value) ? (string) $value : ($value === null ? '' : throw new YamlException(sprintf('Line %d: cannot coerce non-scalar to !!str.', $lineNo))),
+			'!!int'   => is_int($value) ? $value : (is_scalar($value) && is_numeric((string) $value) ? (int) $value : throw new YamlException(sprintf('Line %d: invalid !!int value.', $lineNo))),
 			'!!float' => is_float($value) || is_int($value) ? (float) $value : (is_scalar($value) && is_numeric((string) $value) ? (float) $value : throw new YamlException(sprintf('Line %d: invalid !!float value.', $lineNo))),
-			'!!bool' => is_bool($value) ? $value : in_array(strtolower((string) (is_scalar($value) ? $value : '')), ['true', '1'], true),
-			'!!null' => null,
-			'!!seq' => is_array($value) && array_is_list($value) ? $value : throw new YamlException(sprintf('Line %d: !!seq requires a sequence.', $lineNo)),
-			'!!map' => is_array($value) && ($value === [] || !array_is_list($value)) ? $value : throw new YamlException(sprintf('Line %d: !!map requires a mapping.', $lineNo)),
-			default => throw new YamlException(sprintf('Line %d: disallowed YAML tag "%s".', $lineNo, $tag)),
+			'!!bool'  => $this->coerceBoolTag($value, $lineNo),
+			'!!null'  => null,
+			'!!seq'   => is_array($value) && array_is_list($value) ? $value : throw new YamlException(sprintf('Line %d: !!seq requires a sequence.', $lineNo)),
+			'!!map'   => is_array($value) && ($value === [] || !array_is_list($value)) ? $value : throw new YamlException(sprintf('Line %d: !!map requires a mapping.', $lineNo)),
+			default   => throw new YamlException(sprintf('Line %d: disallowed YAML tag "%s".', $lineNo, $tag)),
 		};
+	}
+
+	/**
+	 * Coerce an explicit `!!bool` tagged value while rejecting unrecognized spellings.
+	 *
+	 * @param mixed $value Decoded value before tag application.
+	 * @param int $lineNo Source line number.
+	 * @return bool Validated boolean value.
+	 * @throws YamlException When the value is not a recognized boolean spelling.
+	 */
+	private function coerceBoolTag(mixed $value, int $lineNo): bool {
+		if (is_bool($value)) {
+			return $value;
+		}
+
+		if (is_int($value)) {
+			if ($value === 1) {
+				return true;
+			}
+
+			if ($value === 0) {
+				return false;
+			}
+
+			throw new YamlException(sprintf('Line %d: invalid !!bool value.', $lineNo));
+		}
+
+		if (is_string($value)) {
+			$lower = strtolower(trim($value));
+
+			if ($lower === 'true' || $lower === '1') {
+				return true;
+			}
+
+			if ($lower === 'false' || $lower === '0') {
+				return false;
+			}
+		}
+
+		throw new YamlException(sprintf('Line %d: invalid !!bool value.', $lineNo));
 	}
 
 	/**
@@ -1100,6 +1217,10 @@ final class YamlParser {
 		$inner = substr($text, 1, -1);
 
 		if (!str_contains($inner, '\\')) {
+			if (str_contains($inner, '"')) {
+				throw new YamlException(sprintf('Line %d: unexpected content after closing double quote.', $lineNo));
+			}
+
 			return $inner;
 		}
 
@@ -1111,13 +1232,25 @@ final class YamlParser {
 			$slash = strpos($inner, '\\', $i);
 
 			if ($slash === false) {
-				$out .= substr($inner, $i);
+				$tail = substr($inner, $i);
+
+				if (str_contains($tail, '"')) {
+					throw new YamlException(sprintf('Line %d: unexpected content after closing double quote.', $lineNo));
+				}
+
+				$out .= $tail;
 
 				break;
 			}
 
 			if ($slash > $i) {
-				$out .= substr($inner, $i, $slash - $i);
+				$chunk = substr($inner, $i, $slash - $i);
+
+				if (str_contains($chunk, '"')) {
+					throw new YamlException(sprintf('Line %d: unexpected content after closing double quote.', $lineNo));
+				}
+
+				$out .= $chunk;
 			}
 
 			if ($slash + 1 >= $len) {
@@ -1127,16 +1260,16 @@ final class YamlParser {
 			$i    = $slash + 1;
 			$next = $inner[$i];
 			$out .= match ($next) {
-				'n'  => "\n",
-				'r'  => "\r",
-				't'  => "\t",
-				'"'  => '"',
-				'\\' => '\\',
-				'/'  => '/',
-				' '  => ' ',
-				'0'  => throw new YamlException(sprintf('Line %d: null byte escape is disallowed.', $lineNo)),
-				'x'  => $this->decodeHexEscape($inner, $i, 2, $lineNo),
-				'u'  => $this->decodeHexEscape($inner, $i, 4, $lineNo),
+				'n'     => "\n",
+				'r'     => "\r",
+				't'     => "\t",
+				'"'     => '"',
+				'\\'    => '\\',
+				'/'     => '/',
+				' '     => ' ',
+				'0'     => throw new YamlException(sprintf('Line %d: null byte escape is disallowed.', $lineNo)),
+				'x'     => $this->decodeHexEscape($inner, $i, 2, $lineNo),
+				'u'     => $this->decodeHexEscape($inner, $i, 4, $lineNo),
 				default => throw new YamlException(sprintf('Line %d: unsupported escape sequence "\\%s".', $lineNo, $next)),
 			};
 			$i++;
@@ -1153,7 +1286,7 @@ final class YamlParser {
 	 * @param int $digits Number of hex digits to consume (2 or 4).
 	 * @param int $lineNo Source line number.
 	 * @return string UTF-8 encoded character.
-	 * @throws YamlException On invalid hex digits or null code points.
+	 * @throws YamlException On invalid hex digits, surrogates, or null code points.
 	 */
 	private function decodeHexEscape(string $inner, int &$index, int $digits, int $lineNo): string {
 		$hex = substr($inner, $index + 1, $digits);
@@ -1170,17 +1303,40 @@ final class YamlParser {
 
 		$index += $digits;
 
-		if ($digits === 2) {
+		return $this->encodeUtf8CodePoint($code, $lineNo);
+	}
+
+	/**
+	 * Encode a Unicode scalar value to UTF-8 without requiring ext-mbstring.
+	 *
+	 * @param int $code Unicode code point.
+	 * @param int $lineNo Source line number.
+	 * @return string UTF-8 byte sequence.
+	 * @throws YamlException When the code point is NUL, a UTF-16 surrogate, or out of range.
+	 */
+	private function encodeUtf8CodePoint(int $code, int $lineNo): string {
+		if ($code <= 0 || ($code >= 0xD800 && $code <= 0xDFFF) || $code > 0x10FFFF) {
+			throw new YamlException(sprintf('Line %d: invalid Unicode code point U+%04X.', $lineNo, $code));
+		}
+
+		if ($code <= 0x7F) {
 			return chr($code);
 		}
 
-		$encoded = mb_chr($code, 'UTF-8');
-
-		if ($encoded === false) {
-			throw new YamlException(sprintf('Line %d: invalid Unicode code point \\u%s.', $lineNo, $hex));
+		if ($code <= 0x7FF) {
+			return chr(0xC0 | ($code >> 6)) . chr(0x80 | ($code & 0x3F));
 		}
 
-		return $encoded;
+		if ($code <= 0xFFFF) {
+			return chr(0xE0 | ($code >> 12))
+				. chr(0x80 | (($code >> 6) & 0x3F))
+				. chr(0x80 | ($code & 0x3F));
+		}
+
+		return chr(0xF0 | ($code >> 18))
+			. chr(0x80 | (($code >> 12) & 0x3F))
+			. chr(0x80 | (($code >> 6) & 0x3F))
+			. chr(0x80 | ($code & 0x3F));
 	}
 
 	/**
@@ -1189,14 +1345,41 @@ final class YamlParser {
 	 * @param string $text Raw single-quoted token.
 	 * @param int $lineNo Source line number.
 	 * @return string Decoded string.
-	 * @throws YamlException When quotes are unterminated.
+	 * @throws YamlException When quotes are unterminated or trailing content follows the closing quote.
 	 */
 	private function parseSingleQuoted(string $text, int $lineNo): string {
 		if (strlen($text) < 2 || !str_ends_with($text, "'")) {
 			throw new YamlException(sprintf('Line %d: unterminated single-quoted string.', $lineNo));
 		}
 
-		return str_replace("''", "'", substr($text, 1, -1));
+		$inner = substr($text, 1, -1);
+
+		if (!str_contains($inner, "'")) {
+			return $inner;
+		}
+
+		$len = strlen($inner);
+		$out = '';
+		$pos = 0;
+
+		while ($pos < $len) {
+			$quote = strpos($inner, "'", $pos);
+
+			if ($quote === false) {
+				$out .= substr($inner, $pos);
+
+				break;
+			}
+
+			if ($quote + 1 >= $len || $inner[$quote + 1] !== "'") {
+				throw new YamlException(sprintf('Line %d: unexpected content after closing single quote.', $lineNo));
+			}
+
+			$out .= substr($inner, $pos, $quote - $pos) . "'";
+			$pos = $quote + 2;
+		}
+
+		return $out;
 	}
 
 	/**
@@ -1291,10 +1474,12 @@ final class YamlParser {
 			return null;
 		}
 
-		$inSingle = false;
-		$inDouble = false;
-		$brackets = 0;
-		$braces   = 0;
+		$inSingle       = false;
+		$inDouble       = false;
+		$expectingToken = $fastPos === 0;
+		$inPrefix       = false;
+		$brackets       = 0;
+		$braces         = 0;
 
 		for ($i = $fastPos; $i < $len; $i++) {
 			$ch = $text[$i];
@@ -1312,7 +1497,7 @@ final class YamlParser {
 			}
 
 			if ($inDouble) {
-				if ($ch === '\\') {
+				if ($ch === '\\' && $i + 1 < $len) {
 					$i++;
 				} elseif ($ch === '"') {
 					$inDouble = false;
@@ -1321,24 +1506,68 @@ final class YamlParser {
 				continue;
 			}
 
-			if ($ch === "'") {
-				$inSingle = true;
-			} elseif ($ch === '"') {
-				$inDouble = true;
-			} elseif ($ch === '[') {
+			if ($inPrefix) {
+				if ($ch === ' ' || $ch === "\t") {
+					$inPrefix       = false;
+					$expectingToken = true;
+				}
+
+				continue;
+			}
+
+			if ($expectingToken) {
+				if ($ch === ' ' || $ch === "\t") {
+					continue;
+				}
+
+				if ($ch === "'") {
+					$inSingle       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '"') {
+					$inDouble       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '&' || $ch === '!') {
+					$inPrefix       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+			}
+
+			if ($ch === '[') {
 				$brackets++;
+				$expectingToken = true;
 			} elseif ($ch === ']') {
 				$brackets--;
+				$expectingToken = false;
 			} elseif ($ch === '{') {
 				$braces++;
+				$expectingToken = true;
 			} elseif ($ch === '}') {
 				$braces--;
+				$expectingToken = false;
+			} elseif ($ch === ',') {
+				$expectingToken = true;
 			} elseif ($ch === '#' && ($i === 0 || $text[$i - 1] === ' ')) {
 				return null;
 			} elseif ($ch === ':' && $brackets === 0 && $braces === 0) {
 				if ($i + 1 === $len || $text[$i + 1] === ' ') {
 					return $i;
 				}
+
+				$expectingToken = false;
+			} elseif ($ch === ':' && ($i + 1 === $len || $text[$i + 1] === ' ' || $text[$i + 1] === "\t" || $text[$i + 1] === '"' || $text[$i + 1] === "'" || $text[$i + 1] === '[' || $text[$i + 1] === '{')) {
+				$expectingToken = true;
+			} else {
+				$expectingToken = false;
 			}
 		}
 
@@ -1356,9 +1585,11 @@ final class YamlParser {
 			return rtrim($text);
 		}
 
-		$len      = strlen($text);
-		$inSingle = false;
-		$inDouble = false;
+		$len            = strlen($text);
+		$inSingle       = false;
+		$inDouble       = false;
+		$expectingToken = true;
+		$inPrefix       = false;
 
 		for ($i = 0; $i < $len; $i++) {
 			$ch = $text[$i];
@@ -1376,7 +1607,7 @@ final class YamlParser {
 			}
 
 			if ($inDouble) {
-				if ($ch === '\\') {
+				if ($ch === '\\' && $i + 1 < $len) {
 					$i++;
 				} elseif ($ch === '"') {
 					$inDouble = false;
@@ -1385,12 +1616,52 @@ final class YamlParser {
 				continue;
 			}
 
-			if ($ch === "'") {
-				$inSingle = true;
-			} elseif ($ch === '"') {
-				$inDouble = true;
-			} elseif ($ch === '#' && ($i === 0 || $text[$i - 1] === ' ')) {
+			if ($inPrefix) {
+				if ($ch === ' ' || $ch === "\t") {
+					$inPrefix       = false;
+					$expectingToken = true;
+				}
+
+				continue;
+			}
+
+			if ($expectingToken) {
+				if ($ch === ' ' || $ch === "\t") {
+					continue;
+				}
+
+				if ($ch === "'") {
+					$inSingle       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '"') {
+					$inDouble       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+
+				if ($ch === '&' || $ch === '!') {
+					$inPrefix       = true;
+					$expectingToken = false;
+
+					continue;
+				}
+			}
+
+			if ($ch === '#' && ($i === 0 || $text[$i - 1] === ' ')) {
 				return rtrim(substr($text, 0, $i));
+			}
+
+			if ($ch === '[' || $ch === '{' || $ch === ',') {
+				$expectingToken = true;
+			} elseif ($ch === ':' && ($i + 1 === $len || $text[$i + 1] === ' ' || $text[$i + 1] === "\t" || $text[$i + 1] === '"' || $text[$i + 1] === "'" || $text[$i + 1] === '[' || $text[$i + 1] === '{')) {
+				$expectingToken = true;
+			} else {
+				$expectingToken = false;
 			}
 		}
 
