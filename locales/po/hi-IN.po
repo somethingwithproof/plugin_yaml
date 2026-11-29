@@ -147,7 +147,7 @@ msgstr "YAML टेम्पलेट, डेटा क्वेरी, या C
 
 #: yaml_operator.php
 msgid "Validate & Redact"
-msgstr "सत्यापित करें और संपादित करें"
+msgstr "सत्यापित करें और गोपनीय जानकारी छिपाएँ"
 
 #: yaml_operator.php
 msgid "Compile to Cacti XML"
@@ -155,4 +155,4 @@ msgstr "Cacti XML में संकलित करें"
 
 #: yaml_view.php
 msgid "YAML Schema, Reference & Redacted State"
-msgstr "YAML स्कीमा, संदर्भ और संपादित स्थिति"
+msgstr "YAML स्कीमा, संदर्भ और गोपनीय जानकारी छिपाई गई स्थिति"

@@ -147,7 +147,7 @@ msgstr "YAML veidne, datu vaicājums vai CasC fragments:"
 
 #: yaml_operator.php
 msgid "Validate & Redact"
-msgstr "Pārbaudīt un rediģēt konfidenciālos datus"
+msgstr "Pārbaudīt un maskēt konfidenciālos datus"
 
 #: yaml_operator.php
 msgid "Compile to Cacti XML"
@@ -155,4 +155,4 @@ msgstr "Kompilēt uz Cacti XML"
 
 #: yaml_view.php
 msgid "YAML Schema, Reference & Redacted State"
-msgstr "YAML shēma, uzziņa un rediģētais stāvoklis"
+msgstr "YAML shēma, uzziņa un maskētais stāvoklis"
