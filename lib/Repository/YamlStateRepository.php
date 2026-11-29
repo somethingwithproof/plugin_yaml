@@ -174,14 +174,14 @@ final class YamlStateRepository {
 	 * @param string $kind Query kind (`SnmpDataQuery` or `ScriptDataQuery`).
 	 * @param string $outputFile Allowlisted relative output path.
 	 * @param string $xmlSha256 SHA-256 of compiled XML on disk.
-	 * @return void
+	 * @return bool True when persisted to the database, false when unavailable or failed.
 	 */
-	public function upsertQuery(string $name, string $kind, string $outputFile, string $xmlSha256): void {
+	public function upsertQuery(string $name, string $kind, string $outputFile, string $xmlSha256): bool {
 		if (!function_exists('db_execute_prepared')) {
-			return;
+			return false;
 		}
 
-		db_execute_prepared(
+		$executed = db_execute_prepared(
 			'INSERT INTO plugin_yaml_queries (name, kind, output_file, xml_sha256, updated_at)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON DUPLICATE KEY UPDATE
@@ -199,6 +199,8 @@ final class YamlStateRepository {
 			true,
 			$this->connection
 		);
+
+		return (bool) $executed;
 	}
 
 	/**

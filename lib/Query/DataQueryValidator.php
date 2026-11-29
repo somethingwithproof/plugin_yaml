@@ -196,8 +196,12 @@ final class DataQueryValidator {
 
 		if ($scriptPath === '') {
 			$errors[] = 'spec.scriptPath is required for ScriptDataQuery.';
-		} elseif (preg_match('/[;&|`$<>]/', $scriptPath) === 1 && !str_contains($scriptPath, '|path_cacti|') && !str_contains($scriptPath, '|path_php_binary|')) {
-			$errors[] = 'spec.scriptPath contains disallowed shell metacharacters.';
+		} else {
+			$stripped = str_replace(['|path_cacti|', '|path_php_binary|'], '', $scriptPath);
+
+			if (preg_match('/[;&|`$<>\r\n\0]/', $stripped) === 1) {
+				$errors[] = 'spec.scriptPath contains disallowed shell metacharacters.';
+			}
 		}
 
 		if (isset($spec['argIndex']) && (!is_string($spec['argIndex']) || trim($spec['argIndex']) === '')) {

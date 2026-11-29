@@ -59,19 +59,35 @@ final class TemplateDecompiler {
 			throw new YamlException(sprintf('Template XML exceeds maximum size of %d bytes.', self::MAX_XML_BYTES));
 		}
 
+		if (trim($xml) === '') {
+			throw new YamlException('Template XML must not be empty.');
+		}
+
+		if (str_contains($xml, "\0")) {
+			throw new YamlException('Template XML must not contain null bytes.');
+		}
+
 		if (preg_match('/<!(DOCTYPE|ENTITY)\b/i', $xml) === 1) {
 			throw new YamlException('Template XML must not contain DOCTYPE or ENTITY declarations.');
 		}
 
-		$prev = libxml_use_internal_errors(true);
-		libxml_clear_errors();
+		$prev      = libxml_use_internal_errors(true);
+		$dom       = new \DOMDocument('1.0', 'UTF-8');
+		$ok        = false;
+		$xmlErrors = [];
 
-		$dom = new \DOMDocument('1.0', 'UTF-8');
-		$ok  = $dom->loadXML($xml, LIBXML_NONET | LIBXML_NOCDATA);
+		try {
+			libxml_clear_errors();
+			$ok        = $dom->loadXML($xml, LIBXML_NONET | LIBXML_NOCDATA);
+			$xmlErrors = libxml_get_errors();
+		} finally {
+			libxml_clear_errors();
+			libxml_use_internal_errors($prev);
+		}
 
-		$xmlErrors = libxml_get_errors();
-		libxml_clear_errors();
-		libxml_use_internal_errors($prev);
+		if ($dom->doctype !== null) {
+			throw new YamlException('Template XML must not contain DOCTYPE or ENTITY declarations.');
+		}
 
 		if (!$ok || $dom->documentElement === null) {
 			$first = $xmlErrors !== [] ? trim($xmlErrors[0]->message) : 'malformed XML';

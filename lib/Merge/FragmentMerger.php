@@ -100,7 +100,10 @@ final class FragmentMerger {
 			throw new YamlException('No .yaml or .yml fragment files were discovered in the configured sources.');
 		}
 
-		return array_values(array_unique($files));
+		$unique = array_values(array_unique($files));
+		sort($unique, SORT_STRING);
+
+		return $unique;
 	}
 
 	/**
@@ -303,7 +306,18 @@ final class FragmentMerger {
 			return array_merge($existing->toList(), $incoming);
 		}
 
+		if ($incoming === []) {
+			return $existing;
+		}
+
 		$naturalKey = $existing->naturalKey;
+
+		// Re-evaluate higher-priority natural keys in case earlier merges introduced one on all items.
+		$betterKey = self::findHigherPriorityNaturalKey($existing->items, $incoming, $naturalKey);
+
+		if ($betterKey !== null) {
+			return self::mergeLists($existing->toList(), $incoming, $path, $source, $policy, $listMode, $provenance, $conflicts);
+		}
 
 		// Verify incoming items share the active natural key before mutating.
 		foreach ($incoming as $item) {
@@ -438,6 +452,66 @@ final class FragmentMerger {
 
 			foreach ($base as $item) {
 				if (!self::isAssocArray($item) || !isset($item[$candidate]) || !is_scalar($item[$candidate])) {
+					$matched = false;
+
+					break;
+				}
+			}
+
+			if (!$matched) {
+				continue;
+			}
+
+			foreach ($incoming as $item) {
+				if (!self::isAssocArray($item) || !isset($item[$candidate]) || !is_scalar($item[$candidate])) {
+					$matched = false;
+
+					break;
+				}
+			}
+
+			if ($matched) {
+				return $candidate;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Check whether any natural key with higher priority than $currentKey is now eligible across both sides.
+	 *
+	 * @param array<string, array<string, mixed>> $existingItems Existing indexed items.
+	 * @param list<mixed> $incoming Incoming list items.
+	 * @param string $currentKey Active natural key on the indexed accumulator.
+	 * @return ?string Higher-priority natural key when one becomes eligible, otherwise null.
+	 */
+	private static function findHigherPriorityNaturalKey(array $existingItems, array $incoming, string $currentKey): ?string {
+		$firstIncoming = $incoming[0] ?? null;
+
+		if (!self::isAssocArray($firstIncoming)) {
+			return null;
+		}
+
+		$firstExisting = $existingItems !== [] ? reset($existingItems) : null;
+
+		foreach (self::DEFAULT_NATURAL_KEYS as $candidate) {
+			if ($candidate === $currentKey) {
+				break;
+			}
+
+			if (!isset($firstIncoming[$candidate]) || !is_scalar($firstIncoming[$candidate])) {
+				continue;
+			}
+
+			if ($firstExisting !== null && (!isset($firstExisting[$candidate]) || !is_scalar($firstExisting[$candidate]))) {
+				continue;
+			}
+
+			$matched = true;
+
+			foreach ($existingItems as $item) {
+				if (!isset($item[$candidate]) || !is_scalar($item[$candidate])) {
 					$matched = false;
 
 					break;

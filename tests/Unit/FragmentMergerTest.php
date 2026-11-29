@@ -133,4 +133,45 @@ YAML);
 		$this->assertTrue(PlaceholderParser::containsPlaceholder('${ENV_VAR}'));
 		$this->assertFalse(PlaceholderParser::containsPlaceholder('plain text'));
 	}
+
+	/**
+	 * Verify explicit comma-separated sources merge in lexical order and mergeByKey re-evaluates
+	 * higher-priority natural keys when introduced by an earlier fragment.
+	 *
+	 * @return void
+	 */
+	public function testExplicitSourceLexicalPrecedenceAndNaturalKeyPromotion(): void {
+		$dir = sys_get_temp_dir() . '/plugin_yaml_lex_' . bin2hex(random_bytes(4));
+		mkdir($dir, 0750, true);
+		file_put_contents($dir . '/a.yaml', "setting: from-a\n");
+		file_put_contents($dir . '/z.yaml', "setting: from-z\n");
+
+		try {
+			// Supply z.yaml before a.yaml; lexical order applies a.yaml first and z.yaml last.
+			$merged = FragmentMerger::mergeSources($dir . '/z.yaml,' . $dir . '/a.yaml', MergePolicy::OVERLAY);
+			$this->assertStringEndsWith('a.yaml', $merged['files'][0]);
+			$this->assertStringEndsWith('z.yaml', $merged['files'][1]);
+			$this->assertSame('from-z', $merged['document']['setting']);
+		} finally {
+			@unlink($dir . '/a.yaml');
+			@unlink($dir . '/z.yaml');
+			@rmdir($dir);
+		}
+
+		// After fragment 2 adds hostname (higher priority than id), fragment 3 with hostname r2
+		// must not collapse onto r1 even though both share id=x.
+		$promoted = FragmentMerger::mergeFragments(
+			[
+				['source' => '1.yaml', 'data' => ['devices' => [['id' => 'x']]]],
+				['source' => '2.yaml', 'data' => ['devices' => [['id' => 'x', 'hostname' => 'r1']]]],
+				['source' => '3.yaml', 'data' => ['devices' => [['id' => 'x', 'hostname' => 'r2']]]],
+			],
+			MergePolicy::OVERLAY,
+			MergePolicy::LIST_MERGE_BY_KEY
+		);
+
+		$this->assertCount(2, $promoted['document']['devices']);
+		$this->assertSame('r1', $promoted['document']['devices'][0]['hostname']);
+		$this->assertSame('r2', $promoted['document']['devices'][1]['hostname']);
+	}
 }

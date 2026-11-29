@@ -289,7 +289,7 @@ final class EdgeAndCoverageTest extends TestCase {
 			$repo                      = new YamlStateRepository(false);
 
 			$repo->upsertPack('net-pack', '2.0.0', str_repeat('a', 64), str_repeat('b', 64), '/packs/net.yaml', 'admin', 'applied', ['name' => 'net-pack']);
-			$repo->upsertQuery('drifted', 'SnmpDataQuery', 'resource/snmp_queries/drifted.xml', str_repeat('0', 64));
+			$this->assertTrue($repo->upsertQuery('drifted', 'SnmpDataQuery', 'resource/snmp_queries/drifted.xml', str_repeat('0', 64)));
 			$auditId = $repo->recordAudit('admin', 'cli', 'reload', str_repeat('c', 64), 'succeeded', ['ok' => true]);
 
 			$this->assertGreaterThan(0, $auditId);
@@ -390,6 +390,149 @@ final class EdgeAndCoverageTest extends TestCase {
 					$this->assertNotEmpty($e->getMessage());
 				}
 			}
+		} finally {
+			$this->removeTree($root);
+		}
+	}
+
+	/**
+	 * Verify planHash binds field ordering and lossless scalar encodings, Data Query reload fails
+	 * without a usable Cacti base, and failed tracking writes roll back the XML file and report failure.
+	 *
+	 * @return void
+	 */
+	public function testReloadPlanHashIntegrityMissingBaseFailureAndTrackingRollback(): void {
+		$root      = sys_get_temp_dir() . '/plugin_yaml_reload_guard_' . bin2hex(random_bytes(4));
+		$cactiRoot = $root . '/cacti';
+		mkdir($cactiRoot . '/resource/snmp_queries', 0750, true);
+
+		$queryA = $root . '/query_a.yaml';
+		$queryB = $root . '/query_b.yaml';
+		file_put_contents($queryA, <<<'YAML'
+apiVersion: cacti.yaml/v1
+kind: SnmpDataQuery
+metadata:
+  name: order-test
+  outputFile: resource/snmp_queries/order_test.xml
+spec:
+  oidIndex: .1.3.6.1.2.1.2.2.1.1
+  indexOrder: [ifIndex, ifName]
+  indexOrderType: numeric
+  fields:
+    ifIndex:
+      name: Index
+      method: walk
+      source: value
+      direction: input
+      oid: .1.3.6.1.2.1.2.2.1.1
+    ifName:
+      name: Name
+      method: walk
+      source: value
+      direction: input
+      oid: .1.3.6.1.2.1.31.1.1.1.1
+YAML);
+		file_put_contents($queryB, <<<'YAML'
+apiVersion: cacti.yaml/v1
+kind: SnmpDataQuery
+metadata:
+  name: order-test
+  outputFile: resource/snmp_queries/order_test.xml
+spec:
+  oidIndex: .1.3.6.1.2.1.2.2.1.1
+  indexOrder: [ifIndex, ifName]
+  indexOrderType: numeric
+  fields:
+    ifName:
+      name: Name
+      method: walk
+      source: value
+      direction: input
+      oid: .1.3.6.1.2.1.31.1.1.1.1
+    ifIndex:
+      name: Index
+      method: walk
+      source: value
+      direction: input
+      oid: .1.3.6.1.2.1.2.2.1.1
+YAML);
+
+		$lfFile    = $root . '/lf.yaml';
+		$crlfFile  = $root . '/crlf.yaml';
+		$floatFile = $root . '/float.yaml';
+		file_put_contents($lfFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1\n");
+		file_put_contents($crlfFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\r\\nb\"\n  num: 1\n");
+		file_put_contents($floatFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1.0\n");
+
+		try {
+			$settings = new Settings([], MergePolicy::STRICT, $root, false);
+			$repo     = new YamlStateRepository(false);
+			$service  = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2));
+
+			// 1. Reordering spec.fields must change planHash.
+			$dryA = $service->reload($queryA, true);
+			$dryB = $service->reload($queryB, true);
+			$this->assertTrue($dryA['succeeded']);
+			$this->assertTrue($dryB['succeeded']);
+			$this->assertNotSame($dryA['planHash'], $dryB['planHash']);
+
+			// 2. LF vs CRLF and int 1 vs float 1.0 must each change planHash.
+			$hashLf    = $service->mergeSources($lfFile)['planHash'];
+			$hashCrlf  = $service->mergeSources($crlfFile)['planHash'];
+			$hashFloat = $service->mergeSources($floatFile)['planHash'];
+			$this->assertNotSame($hashLf, $hashCrlf);
+			$this->assertNotSame($hashLf, $hashFloat);
+
+			// 3. Confirmed Data Query reload with empty or missing cactiBasePath must fail.
+			$noBaseService = new YamlService($settings, $repo, '', dirname(__DIR__, 2));
+			$failedNoBase  = $noBaseService->reload($queryA, false, $dryA['planHash']);
+			$this->assertFalse($failedNoBase['succeeded']);
+			$this->assertStringContainsString('Cacti base directory', $failedNoBase['message']);
+
+			// Generic CactiConfig standalone reload still succeeds without cactiBasePath.
+			$genericDry = $noBaseService->reload($lfFile, true);
+			$this->assertTrue($noBaseService->reload($lfFile, false, $genericDry['planHash'])['succeeded']);
+
+			// 4. Failed upsertQuery must roll back existing XML file contents and fail reload.
+			$targetXml = $cactiRoot . '/resource/snmp_queries/order_test.xml';
+			file_put_contents($targetXml, '<interface><name>Previous</name></interface>');
+
+			$failingDb = new class {
+				/** @var list<array<string, mixed>> */
+				public array $audits = [];
+
+				/**
+				 * Fail plugin_yaml_queries writes while recording audit entries.
+				 *
+				 * @param string $sql Query string.
+				 * @param array<int, mixed> $params Bound parameters.
+				 * @return bool
+				 */
+				public function execute(string $sql, array $params): bool {
+					if (str_contains($sql, 'INTO plugin_yaml_queries')) {
+						return false;
+					}
+
+					if (str_contains($sql, 'INTO plugin_yaml_audit')) {
+						$this->audits[] = ['status' => $params[5] ?? ''];
+					}
+
+					return true;
+				}
+			};
+			$GLOBALS['__yaml_db_mock'] = $failingDb;
+
+			$failedExisting = $service->reload($queryA, false, $dryA['planHash']);
+			$this->assertFalse($failedExisting['succeeded']);
+			$this->assertSame('<interface><name>Previous</name></interface>', file_get_contents($targetXml));
+			$this->assertSame('failed', $failingDb->audits[0]['status'] ?? '');
+
+			// 5. Failed upsertQuery on a brand-new file must remove the newly written XML file.
+			unlink($targetXml);
+			$failedNew = $service->reload($queryA, false, $dryA['planHash']);
+			$this->assertFalse($failedNew['succeeded']);
+			$this->assertFileDoesNotExist($targetXml);
+			$this->assertSame('failed', $failingDb->audits[1]['status'] ?? '');
 		} finally {
 			$this->removeTree($root);
 		}

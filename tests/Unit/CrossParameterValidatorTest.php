@@ -22,6 +22,8 @@ declare(strict_types=1);
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
+use Somethingwithproof\Yaml\Codec\YamlException;
+use Somethingwithproof\Yaml\Pack\PackManifest;
 use Somethingwithproof\Yaml\Validation\CrossParameterValidator;
 
 /**
@@ -272,5 +274,60 @@ final class CrossParameterValidatorTest extends TestCase {
 		]);
 		$this->assertStringContainsString('at least one template, dataQuery, or cascFragment', implode("\n", $packErrors));
 		$this->assertStringContainsString('below minimum supported Cacti 1.2.0', implode("\n", $packErrors));
+	}
+
+	/**
+	 * Reject fractional poller/cron intervals and MonitoringPacks containing only blank entries.
+	 *
+	 * @return void
+	 */
+	public function testRejectsFractionalIntervalsAndBlankOnlyMonitoringPacks(): void {
+		foreach ([30.5, '30.5', 30.0] as $fractional) {
+			$errors = CrossParameterValidator::validate([
+				'kind' => 'CactiConfig',
+				'spec' => [
+					'settings' => [
+						'values' => [
+							'poller_interval' => $fractional,
+							'cron_interval'   => 60,
+						],
+					],
+				],
+			]);
+			$this->assertStringContainsString('must both be positive integers', implode("\n", $errors));
+		}
+
+		// Valid integer and integer-string intervals continue to pass.
+		$this->assertSame([], CrossParameterValidator::validate([
+			'kind' => 'CactiConfig',
+			'spec' => [
+				'settings' => [
+					'values' => [
+						'poller_interval' => '30',
+						'cron_interval'   => 60,
+					],
+				],
+			],
+		]));
+
+		$blankPack = [
+			'apiVersion' => PackManifest::API_VERSION,
+			'kind'       => PackManifest::KIND,
+			'metadata'   => [
+				'name'    => 'blank-pack',
+				'version' => '1.0.0',
+			],
+			'spec' => [
+				'templates'     => ['', '   '],
+				'dataQueries'   => ["\t"],
+				'cascFragments' => [''],
+			],
+		];
+
+		$packErrors = CrossParameterValidator::validate($blankPack);
+		$this->assertStringContainsString('at least one template, dataQuery, or cascFragment', implode("\n", $packErrors));
+
+		$this->expectException(YamlException::class);
+		PackManifest::fromArray($blankPack);
 	}
 }

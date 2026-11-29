@@ -26,6 +26,7 @@ use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Codec\YamlParser;
 use Somethingwithproof\Yaml\Merge\PlaceholderParser;
 use Somethingwithproof\Yaml\Query\DataQueryCompiler;
+use Somethingwithproof\Yaml\Query\DataQueryValidator;
 use Somethingwithproof\Yaml\Security\PathGuard;
 use Somethingwithproof\Yaml\Template\TemplateDecompiler;
 
@@ -221,5 +222,90 @@ YAML;
 		$this->assertStringNotContainsString('fallbackSecret', $encoded);
 		$this->assertStringNotContainsString('/run/secrets/snmp_pass', $encoded);
 		$this->assertSame('${CACTI_ENV}', $redacted['devices'][0]['envPlain']);
+	}
+
+	/**
+	 * Enforce expanded nesting depth at every alias use site, including cache hits,
+	 * while allowing shallow uses of the same anchor.
+	 *
+	 * @return void
+	 */
+	public function testEnforcesExpandedDepthAtAliasUseIncludingCacheHits(): void {
+		$parser = new YamlParser(maxDepth: 3);
+
+		// Shallow use (depth 1 + relative depth 1 = 2 <= 3) succeeds.
+		$shallow = $parser->parseDocument("a: &a [1]\nok: *a\n");
+		$this->assertSame([1], $shallow['ok']);
+
+		// Cache hit at depth 3 (depth 3 + relative depth 1 = 4 > 3) must fail.
+		try {
+			$parser->parseDocument("a: &a [1]\nok: *a\nb:\n  c:\n    d: *a\n");
+			$this->fail('Expected maxDepth rejection on cached alias use.');
+		} catch (YamlException $e) {
+			$this->assertStringContainsString('nesting depth', $e->getMessage());
+		}
+
+		// First use directly at depth 3 (depth 3 + relative depth 1 = 4 > 3) must fail.
+		try {
+			$parser->parseDocument("a: &a [1]\nb:\n  c:\n    d: *a\n");
+			$this->fail('Expected maxDepth rejection on initial deep alias use.');
+		} catch (YamlException $e) {
+			$this->assertStringContainsString('nesting depth', $e->getMessage());
+		}
+	}
+
+	/**
+	 * Verify empty or null-byte XML is converted to YamlException while preserving libxml error state,
+	 * and scriptPath cannot smuggle shell metacharacters alongside valid Cacti path tokens.
+	 *
+	 * @return void
+	 */
+	public function testXmlEmptyInputRestoresLibxmlStateAndScriptPathBlocksSmuggledMetachars(): void {
+		$prevLibxml = libxml_use_internal_errors(false);
+
+		try {
+			foreach (['', "   \n", "<cacti>\0</cacti>"] as $badXml) {
+				try {
+					TemplateDecompiler::decompile($badXml);
+					$this->fail('Expected TemplateDecompiler to reject invalid XML.');
+				} catch (YamlException $e) {
+					$this->assertNotEmpty($e->getMessage());
+				}
+
+				$this->assertFalse(libxml_use_internal_errors());
+
+				try {
+					DataQueryCompiler::decompile($badXml);
+					$this->fail('Expected DataQueryCompiler to reject invalid XML.');
+				} catch (YamlException $e) {
+					$this->assertNotEmpty($e->getMessage());
+				}
+
+				$this->assertFalse(libxml_use_internal_errors());
+			}
+		} finally {
+			libxml_use_internal_errors($prevLibxml);
+		}
+
+		$scriptErrors = DataQueryValidator::validate([
+			'apiVersion' => DataQueryValidator::API_VERSION,
+			'kind'       => 'ScriptDataQuery',
+			'metadata'   => [
+				'name'       => 'evil-script',
+				'outputFile' => 'resource/script_queries/evil_script.xml',
+			],
+			'spec' => [
+				'scriptPath'      => '|path_cacti|/scripts/query.pl; id',
+				'outputDelimiter' => ':',
+				'fields'          => [
+					'idx' => [
+						'name'      => 'Index',
+						'direction' => 'input',
+						'queryName' => 'index',
+					],
+				],
+			],
+		]);
+		$this->assertStringContainsString('disallowed shell metacharacters', implode("\n", $scriptErrors));
 	}
 }

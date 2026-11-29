@@ -32,6 +32,11 @@ use Somethingwithproof\Yaml\Security\PathGuard;
  */
 final class DataQueryCompiler {
 	/**
+	 * Maximum accepted Data Query XML size in bytes (16 MiB).
+	 */
+	public const MAX_XML_BYTES = 16777216;
+
+	/**
 	 * Compile a Data Query YAML string into strict Cacti `<interface>` XML and
 	 * return its normalized outputFile and deterministic SHA-256 digest.
 	 *
@@ -171,17 +176,37 @@ final class DataQueryCompiler {
 	 * @throws YamlException On XXE/DTD payloads or malformed XML.
 	 */
 	public static function decompileToArray(string $xml, string $outputFile = 'resource/snmp_queries/custom.xml'): array {
+		if (strlen($xml) > self::MAX_XML_BYTES) {
+			throw new YamlException(sprintf('Data Query XML exceeds maximum size of %d bytes.', self::MAX_XML_BYTES));
+		}
+
+		if (trim($xml) === '') {
+			throw new YamlException('Data Query XML must not be empty.');
+		}
+
+		if (str_contains($xml, "\0")) {
+			throw new YamlException('Data Query XML must not contain null bytes.');
+		}
+
 		if (preg_match('/<!(DOCTYPE|ENTITY)\b/i', $xml) === 1) {
 			throw new YamlException('Data Query XML must not contain DOCTYPE or ENTITY declarations.');
 		}
 
 		$prev = libxml_use_internal_errors(true);
-		libxml_clear_errors();
+		$dom  = new \DOMDocument('1.0', 'UTF-8');
+		$ok   = false;
 
-		$dom = new \DOMDocument('1.0', 'UTF-8');
-		$ok  = $dom->loadXML($xml, LIBXML_NONET | LIBXML_NOCDATA);
-		libxml_clear_errors();
-		libxml_use_internal_errors($prev);
+		try {
+			libxml_clear_errors();
+			$ok = $dom->loadXML($xml, LIBXML_NONET | LIBXML_NOCDATA);
+		} finally {
+			libxml_clear_errors();
+			libxml_use_internal_errors($prev);
+		}
+
+		if ($dom->doctype !== null) {
+			throw new YamlException('Data Query XML must not contain DOCTYPE or ENTITY declarations.');
+		}
 
 		if (!$ok || $dom->documentElement === null || $dom->documentElement->nodeName !== 'interface') {
 			throw new YamlException('Data Query XML must have an <interface> root element.');

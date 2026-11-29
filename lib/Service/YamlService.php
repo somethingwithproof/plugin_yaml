@@ -182,6 +182,10 @@ final class YamlService {
 	 * @throws YamlException When XML is malformed or carries disallowed DTD/ENTITY declarations.
 	 */
 	public function decompileXml(string $xml, string $hintName = ''): string {
+		if (trim($xml) === '') {
+			throw new YamlException('XML input must not be empty.');
+		}
+
 		if (preg_match('/<!(DOCTYPE|ENTITY)\b/i', $xml) === 1) {
 			throw new YamlException('XML input must not contain DOCTYPE or ENTITY declarations.');
 		}
@@ -251,7 +255,7 @@ final class YamlService {
 		$merged       = FragmentMerger::mergeSources($sources, $activePolicy, $listMode);
 		$redacted     = PlaceholderParser::redact($merged['document']);
 		$redactedYaml = YamlEmitter::emit($redacted, false);
-		$planHash     = hash('sha256', YamlEmitter::emit($merged['document'], true));
+		$planHash     = self::computePlanHash($merged['document']);
 
 		$this->lastMergeMs = round((hrtime(true) - $started) / 1e6, 2);
 
@@ -465,14 +469,117 @@ final class YamlService {
 		$kind      = $validated['kind'];
 		$compileMs = 0.0;
 
-		if (($kind === 'SnmpDataQuery' || $kind === 'ScriptDataQuery') && $this->cactiBasePath !== '' && is_dir($this->cactiBasePath)) {
+		if ($kind === 'SnmpDataQuery' || $kind === 'ScriptDataQuery') {
+			if ($this->cactiBasePath === '' || !is_dir($this->cactiBasePath)) {
+				$error = 'Cannot apply Data Query reload without a valid Cacti base directory.';
+				$this->repository->recordAudit(
+					$actor,
+					$channel,
+					'reload',
+					$merged['planHash'],
+					'failed',
+					[
+						'files'      => $merged['files'],
+						'kind'       => $kind,
+						'standalone' => true,
+						'mergeMs'    => $this->lastMergeMs ?? 0.0,
+						'compileMs'  => 0.0,
+						'errors'     => [$error],
+					]
+				);
+
+				return [
+					'succeeded'    => false,
+					'dryRun'       => false,
+					'planHash'     => $merged['planHash'],
+					'files'        => $merged['files'],
+					'redactedYaml' => $merged['redactedYaml'],
+					'message'      => $error,
+					'errors'       => [$error],
+				];
+			}
+
 			$compileStart        = hrtime(true);
 			$compiled            = DataQueryCompiler::compileArray($doc);
 			$compileMs           = round((hrtime(true) - $compileStart) / 1e6, 2);
 			$this->lastCompileMs = $compileMs;
 			$targetPath          = PathGuard::resolveConfined($compiled['outputFile'], $this->cactiBasePath, false);
-			$sha                 = PathGuard::writeAtomic($targetPath, $compiled['xml']);
-			$this->repository->upsertQuery($compiled['name'], $compiled['kind'], $compiled['outputFile'], $sha);
+			$hadPrevious         = is_file($targetPath);
+			$previousContent     = $hadPrevious ? file_get_contents($targetPath) : null;
+
+			if ($hadPrevious && !is_string($previousContent)) {
+				$error = sprintf('Unable to snapshot existing Data Query XML "%s" before reload.', $compiled['outputFile']);
+				$this->repository->recordAudit(
+					$actor,
+					$channel,
+					'reload',
+					$merged['planHash'],
+					'failed',
+					[
+						'files'      => $merged['files'],
+						'kind'       => $kind,
+						'standalone' => true,
+						'mergeMs'    => $this->lastMergeMs ?? 0.0,
+						'compileMs'  => $compileMs,
+						'errors'     => [$error],
+					]
+				);
+
+				return [
+					'succeeded'    => false,
+					'dryRun'       => false,
+					'planHash'     => $merged['planHash'],
+					'files'        => $merged['files'],
+					'redactedYaml' => $merged['redactedYaml'],
+					'message'      => $error,
+					'errors'       => [$error],
+				];
+			}
+
+			$sha     = PathGuard::writeAtomic($targetPath, $compiled['xml']);
+			$tracked = $this->repository->upsertQuery($compiled['name'], $compiled['kind'], $compiled['outputFile'], $sha);
+
+			if (!$tracked) {
+				$rollbackErrors = [
+					sprintf('Failed to record Data Query tracking checksum for "%s" in database.', $compiled['outputFile']),
+				];
+
+				try {
+					if ($hadPrevious && is_string($previousContent)) {
+						PathGuard::writeAtomic($targetPath, $previousContent);
+					} else {
+						@unlink($targetPath);
+					}
+				} catch (YamlException $rollbackException) {
+					$rollbackErrors[] = 'Rollback failed: ' . $rollbackException->getMessage();
+				}
+
+				$this->repository->recordAudit(
+					$actor,
+					$channel,
+					'reload',
+					$merged['planHash'],
+					'failed',
+					[
+						'files'      => $merged['files'],
+						'kind'       => $kind,
+						'standalone' => true,
+						'mergeMs'    => $this->lastMergeMs ?? 0.0,
+						'compileMs'  => $compileMs,
+						'errors'     => $rollbackErrors,
+					]
+				);
+
+				return [
+					'succeeded'    => false,
+					'dryRun'       => false,
+					'planHash'     => $merged['planHash'],
+					'files'        => $merged['files'],
+					'redactedYaml' => $merged['redactedYaml'],
+					'message'      => $rollbackErrors[0],
+					'errors'       => $rollbackErrors,
+				];
+			}
 		}
 
 		$this->repository->recordAudit(
@@ -499,6 +606,26 @@ final class YamlService {
 			'message'      => sprintf('Applied YAML reload %s in standalone mode.', substr($merged['planHash'], 0, 12)),
 			'errors'       => [],
 		];
+	}
+
+	/**
+	 * Compute a lossless, order- and type-preserving SHA-256 confirmation hash for a merged document.
+	 *
+	 * Preserves mapping key order (such as Data Query spec.fields), exact scalar types
+	 * (including 1 vs 1.0), and line endings (LF vs CRLF), and fails plan generation if encoding fails.
+	 *
+	 * @param array<string, mixed> $document Merged YAML document.
+	 * @return string 64-character lowercase SHA-256 hex digest.
+	 * @throws YamlException When the document cannot be losslessly encoded.
+	 */
+	private static function computePlanHash(array $document): string {
+		try {
+			$encoded = json_encode($document, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+		} catch (\JsonException $e) {
+			throw new YamlException(sprintf('Unable to compute reload plan hash: %s', $e->getMessage()));
+		}
+
+		return hash('sha256', $encoded);
 	}
 
 	/**

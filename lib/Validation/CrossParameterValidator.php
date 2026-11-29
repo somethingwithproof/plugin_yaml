@@ -103,10 +103,10 @@ final class CrossParameterValidator {
 			&& is_numeric($values['poller_interval'])
 			&& is_numeric($values['cron_interval'])
 		) {
-			$poller = (int) $values['poller_interval'];
-			$cron   = (int) $values['cron_interval'];
+			$poller = self::parseStrictInt($values['poller_interval']);
+			$cron   = self::parseStrictInt($values['cron_interval']);
 
-			if ($poller <= 0 || $cron <= 0) {
+			if ($poller === null || $cron === null || $poller <= 0 || $cron <= 0) {
 				$errors[] = 'spec.settings.values: poller_interval and cron_interval must both be positive integers.';
 			} elseif ($poller > $cron || ($cron % $poller) !== 0) {
 				$errors[] = sprintf(
@@ -475,9 +475,10 @@ final class CrossParameterValidator {
 		$metadata = is_array($document['metadata'] ?? null) ? $document['metadata'] : [];
 		$spec     = is_array($document['spec'] ?? null) ? $document['spec'] : [];
 
-		$templates   = is_array($spec['templates'] ?? null) ? $spec['templates'] : [];
-		$dataQueries = is_array($spec['dataQueries'] ?? null) ? $spec['dataQueries'] : [];
-		$fragments   = is_array($spec['cascFragments'] ?? null) ? $spec['cascFragments'] : [];
+		$isNonBlank  = static fn (mixed $item): bool => is_string($item) && trim($item) !== '';
+		$templates   = array_filter(is_array($spec['templates'] ?? null) ? $spec['templates'] : [], $isNonBlank);
+		$dataQueries = array_filter(is_array($spec['dataQueries'] ?? null) ? $spec['dataQueries'] : [], $isNonBlank);
+		$fragments   = array_filter(is_array($spec['cascFragments'] ?? null) ? $spec['cascFragments'] : [], $isNonBlank);
 
 		if ($templates === [] && $dataQueries === [] && $fragments === []) {
 			$errors[] = 'spec: MonitoringPack must declare at least one template, dataQuery, or cascFragment.';
@@ -545,5 +546,29 @@ final class CrossParameterValidator {
 		}
 
 		return $names;
+	}
+
+	/**
+	 * Parse a strict integer setting value, rejecting fractional floats and non-integer strings.
+	 *
+	 * @param mixed $value Candidate numeric value.
+	 * @return ?int Integer value when strictly integral, otherwise null.
+	 */
+	private static function parseStrictInt(mixed $value): ?int {
+		if (is_int($value)) {
+			return $value;
+		}
+
+		if (is_string($value)) {
+			$trimmed = trim($value);
+
+			if (preg_match('/^[+-]?[0-9]+$/D', $trimmed) === 1) {
+				$filtered = filter_var($trimmed, FILTER_VALIDATE_INT);
+
+				return is_int($filtered) ? $filtered : null;
+			}
+		}
+
+		return null;
 	}
 }
