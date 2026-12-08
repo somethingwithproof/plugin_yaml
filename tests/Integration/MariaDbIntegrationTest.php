@@ -203,12 +203,14 @@ YAML);
 			file_put_contents($lockfile, $oldLock);
 			file_put_contents($cactiDir . '/' . $outputA, 'Existing query XML');
 			$plan = $service->plan($manifest);
+			db_execute('SET @yaml_audit_attempted = 0');
 			$this->assertSame([], $plan['errors']);
 
-			// Only this test actor is rejected. Other audit writes can proceed normally.
+			// A statement retry would succeed despite the transaction's first audit failure.
 			$this->assertTrue((bool) db_execute("CREATE TRIGGER $trigger BEFORE INSERT ON plugin_yaml_audit
-				FOR EACH ROW BEGIN IF NEW.actor = '$name' THEN
-				SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Test audit unavailable'; END IF; END"));
+				FOR EACH ROW BEGIN IF NEW.actor = '$name' AND COALESCE(@yaml_audit_attempted, 0) = 0 THEN
+				SET @yaml_audit_attempted = 1;
+				SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'Test audit unavailable'; END IF; END"));
 			$apply = $service->apply($manifest, $plan['planHash'], $name);
 			$this->assertFalse($apply['succeeded']);
 			$this->assertStringContainsString('Cannot record the pack audit', implode(' ', $apply['errors']));

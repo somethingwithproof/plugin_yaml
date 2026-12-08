@@ -203,9 +203,36 @@ YAML);
 			$this->assertSame(['resource/snmp_queries/pack_if.xml', PackService::LOCKFILE_NAME], $installed['writtenFiles']);
 			$this->assertFileExists($cactiRoot . '/resource/snmp_queries/pack_if.xml');
 			$this->assertSame($queryPack['lockYaml'], file_get_contents($packDir . '/' . PackService::LOCKFILE_NAME));
+			// XML entity escaping can expand a valid query beyond the YAML input limit.
+			unlink($packDir . '/' . PackService::LOCKFILE_NAME);
+			$queryPath = $packDir . '/queries/if.yaml';
+			$input = (string) file_get_contents($queryPath);
+			$input = str_replace("spec:\n", "spec:\n  description: \"" . str_repeat('&', 1_000_000) . "\"\n", $input);
+			file_put_contents($queryPath, $input);
+			$expanded = $packService->plan($manifestPath);
+			$this->assertTrue($packService->apply($manifestPath, $expanded['planHash'])['succeeded']);
+			$xmlPath = $cactiRoot . '/resource/snmp_queries/pack_if.xml';
+			clearstatcache(true, $xmlPath);
+			$this->assertGreaterThan(4_194_304, filesize($xmlPath));
+			$this->assertTrue($packService->apply($manifestPath, $expanded['planHash'])['succeeded']);
 		} finally {
 			$this->removeTree($root);
 		}
+	}
+
+	public function testExplicitPackConnectionOwnsItsTransaction(): void {
+		$pdo = new \PDO('sqlite::memory:');
+		$pdo->exec('CREATE TABLE seen (id INTEGER)');
+		$repo = new YamlStateRepository($pdo);
+		$this->assertTrue($repo->beginPackTransaction());
+		$pdo->exec('INSERT INTO seen VALUES (1)');
+		$this->assertTrue($repo->commitPackTransaction());
+		$this->assertFalse($pdo->inTransaction());
+		$this->assertTrue($repo->beginPackTransaction());
+		$pdo->exec('INSERT INTO seen VALUES (2)');
+		$pdo->rollBack();
+		$this->assertTrue($repo->rollbackPackTransaction());
+		$this->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM seen')->fetchColumn());
 	}
 
 	/**

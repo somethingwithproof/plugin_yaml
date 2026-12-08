@@ -41,6 +41,9 @@ final class PackService {
 	 */
 	public const LOCKFILE_NAME = 'cacti-pack.lock.yaml';
 
+	/** Allow XML entity expansion and markup beyond the source YAML size. */
+	private const MAX_QUERY_XML_BYTES = 32 * 1024 * 1024;
+
 	/**
 	 * Construct a PackService with optional database state repository and Cacti root path.
 	 *
@@ -299,7 +302,11 @@ final class PackService {
 					throw new YamlException('Cannot record Data Query ' . $file['label']);
 				}
 
-				$old = is_file($path) ? PathGuard::readBoundedFile($path) : null;
+				$limit = $query !== null ? self::MAX_QUERY_XML_BYTES : PathGuard::DEFAULT_MAX_BYTES;
+				if (strlen($file['content']) > $limit) {
+					throw new YamlException('Generated file exceeds the size limit: ' . $file['label']);
+				}
+				$old = is_file($path) ? PathGuard::readBoundedFile($path, $limit) : null;
 				PathGuard::writeAtomic($path, $file['content']);
 				$previous[$path] = $old;
 				$result['writtenFiles'][] = $file['label'];

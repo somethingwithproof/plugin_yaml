@@ -26,6 +26,9 @@ namespace Somethingwithproof\Yaml\Repository;
  * and plugin_yaml_audit tables.
  */
 final class YamlStateRepository {
+	/** Cacti retries individual statements when SQL logging is enabled. */
+	private bool $packTransaction = false;
+
 	/**
 	 * Construct a repository bound to an optional PDO handle.
 	 *
@@ -41,17 +44,34 @@ final class YamlStateRepository {
 
 	/** Begin the pack's metadata and audit transaction. */
 	public function beginPackTransaction(): bool {
-		return db_begin_transaction($this->connection);
+		$this->packTransaction = $this->connection instanceof \PDO
+			? $this->connection->beginTransaction()
+			: db_begin_transaction() === true;
+		return $this->packTransaction;
 	}
 
 	/** Commit the pack after all its files have been installed. */
 	public function commitPackTransaction(): bool {
-		return db_commit_transaction($this->connection);
+		$committed = $this->connection instanceof \PDO
+			? $this->connection->inTransaction() && $this->connection->commit()
+			: db_commit_transaction() === true;
+		if ($committed) {
+			$this->packTransaction = false;
+		}
+		return $committed;
 	}
 
 	/** Discard uncommitted pack records after a failed apply. */
 	public function rollbackPackTransaction(): bool {
-		return db_rollback_transaction($this->connection);
+		try {
+			if ($this->connection instanceof \PDO) {
+				return !$this->connection->inTransaction() || $this->connection->rollBack();
+			}
+			$active = db_fetch_cell_prepared('SELECT @@in_transaction', [], '', false);
+			return $active === 0 || $active === '0' || db_rollback_transaction() === true;
+		} finally {
+			$this->packTransaction = false;
+		}
 	}
 
 	/**
@@ -157,7 +177,7 @@ final class YamlStateRepository {
 				substr($status, 0, 16),
 				is_string($json) ? $json : '{}',
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 	}
@@ -211,7 +231,7 @@ final class YamlStateRepository {
 				substr($xmlSha256, 0, 64),
 				time(),
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 
@@ -255,7 +275,7 @@ final class YamlStateRepository {
 				substr($status, 0, 16),
 				is_string($json) ? $json : '{}',
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 
