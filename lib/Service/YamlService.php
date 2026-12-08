@@ -64,7 +64,7 @@ final class YamlService {
 	/**
 	 * Optional callback delegating merged CasC reload apply when plugin_casc is installed.
 	 *
-	 * @var (callable(array<string, mixed>, string, string, string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null
+	 * @var (callable(array<string, mixed>, string, string, string, ?string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null
 	 */
 	private readonly mixed $cascApplyDelegate;
 
@@ -91,7 +91,7 @@ final class YamlService {
 	 * @param string $cactiBasePath Cacti root directory (for plugins/ and resource/ resolution).
 	 * @param string $pluginDir Path to this plugin's root directory (for bundled schema/yaml.schema.yaml).
 	 * @param (callable(): list<array<string, mixed>>)|null $schemaHookCollector Optional collector for dynamic hook schemas.
-	 * @param (callable(array<string, mixed>, string, string, string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null $cascApplyDelegate Optional apply delegate when plugin_casc is present.
+	 * @param (callable(array<string, mixed>, string, string, string, ?string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null $cascApplyDelegate Optional apply delegate when plugin_casc is present.
 	 * @param bool $planWithCasc Whether the delegate also supports previewing controller changes.
 	 */
 	public function __construct(
@@ -245,7 +245,7 @@ final class YamlService {
 	 * @param string|list<string> $sources File, comma-separated list, or directory path(s).
 	 * @param ?MergePolicy $policy Optional override for configured merge policy.
 	 * @param string $listMode List merge mode (`replace`, `append`, `mergeByKey`).
-	 * @return array{document: array<string, mixed>, redactedYaml: string, files: list<string>, provenance: array<string, string>, placeholders: list<array{path: string, kind: string, target: string, hasDefault: bool}>, planHash: string}
+	 * @return array{document: array<string, mixed>, redactedYaml: string, files: list<string>, templateBaseDirs: list<string>, provenance: array<string, string>, placeholders: list<array{path: string, kind: string, target: string, hasDefault: bool}>, planHash: string}
 	 * @throws YamlException When discovery, parsing, or strict merging fails.
 	 */
 	public function mergeSources(
@@ -266,6 +266,7 @@ final class YamlService {
 			'document'     => $merged['document'],
 			'redactedYaml' => $redactedYaml,
 			'files'        => $merged['files'],
+			'templateBaseDirs' => $merged['templateBaseDirs'],
 			'provenance'   => $merged['provenance'],
 			'placeholders' => $merged['placeholders'],
 			'planHash'     => $planHash,
@@ -416,9 +417,19 @@ final class YamlService {
 			];
 		}
 
+		$templateBaseDir = $merged['templateBaseDirs'][0] ?? null;
+		if ($validated['kind'] === 'CactiConfig' && $this->cascApplyDelegate !== null && count($merged['templateBaseDirs']) > 1) {
+			$message = 'Template references in a merged CasC configuration must come from one manifest directory.';
+			return [
+				'succeeded' => false, 'dryRun' => $dryRun, 'planHash' => '',
+				'files' => $merged['files'], 'redactedYaml' => $merged['redactedYaml'],
+				'message' => $message, 'errors' => [$message],
+			];
+		}
+
 		$providerHash = $merged['planHash'];
 		if ($validated['kind'] === 'CactiConfig' && $this->planWithCasc && $this->cascApplyDelegate !== null) {
-			$preview = ($this->cascApplyDelegate)($merged['document'], '', $actor, $channel);
+			$preview = ($this->cascApplyDelegate)($merged['document'], '', $actor, $channel, $templateBaseDir);
 			if (!$preview['succeeded'] || empty($preview['planHash'])) {
 				return [
 					'succeeded' => false, 'dryRun' => $dryRun, 'planHash' => '',
@@ -456,7 +467,7 @@ final class YamlService {
 		}
 
 		if ($validated['kind'] === 'CactiConfig' && $this->cascApplyDelegate !== null) {
-			$result = ($this->cascApplyDelegate)($merged['document'], $providerHash, $actor, $channel);
+			$result = ($this->cascApplyDelegate)($merged['document'], $providerHash, $actor, $channel, $templateBaseDir);
 			$this->repository->recordAudit(
 				$actor,
 				$channel,
