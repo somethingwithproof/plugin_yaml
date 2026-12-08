@@ -26,6 +26,9 @@ namespace Somethingwithproof\Yaml\Repository;
  * and plugin_yaml_audit tables.
  */
 final class YamlStateRepository {
+	/** Cacti retries individual statements when SQL logging is enabled. */
+	private bool $packTransaction = false;
+
 	/**
 	 * Construct a repository bound to an optional PDO handle.
 	 *
@@ -37,6 +40,38 @@ final class YamlStateRepository {
 		 */
 		private readonly \PDO|false $connection = false,
 	) {
+	}
+
+	/** Begin the pack's metadata and audit transaction. */
+	public function beginPackTransaction(): bool {
+		$this->packTransaction = $this->connection instanceof \PDO
+			? $this->connection->beginTransaction()
+			: db_begin_transaction() === true;
+		return $this->packTransaction;
+	}
+
+	/** Commit the pack after all its files have been installed. */
+	public function commitPackTransaction(): bool {
+		$committed = $this->connection instanceof \PDO
+			? $this->connection->inTransaction() && $this->connection->commit()
+			: db_commit_transaction() === true;
+		if ($committed) {
+			$this->packTransaction = false;
+		}
+		return $committed;
+	}
+
+	/** Discard uncommitted pack records after a failed apply. */
+	public function rollbackPackTransaction(): bool {
+		try {
+			if ($this->connection instanceof \PDO) {
+				return !$this->connection->inTransaction() || $this->connection->rollBack();
+			}
+			$active = db_fetch_cell_prepared('SELECT @@in_transaction', [], '', false);
+			return $active === 0 || $active === '0' || db_rollback_transaction() === true;
+		} finally {
+			$this->packTransaction = false;
+		}
 	}
 
 	/**
@@ -101,7 +136,7 @@ final class YamlStateRepository {
 	 * @param string $actor Operator identity.
 	 * @param string $status Status string (e.g. `applied`).
 	 * @param array<string, mixed> $metadata Redacted manifest metadata.
-	 * @return void
+	 * @return bool True when the pack row was persisted.
 	 */
 	public function upsertPack(
 		string $name,
@@ -112,14 +147,14 @@ final class YamlStateRepository {
 		string $actor,
 		string $status,
 		array $metadata,
-	): void {
+	): bool {
 		if (!function_exists('db_execute_prepared')) {
-			return;
+			return false;
 		}
 
 		$json = json_encode($metadata, JSON_UNESCAPED_SLASHES);
 
-		db_execute_prepared(
+		return (bool) db_execute_prepared(
 			'INSERT INTO plugin_yaml_packs (name, version, manifest_sha256, lock_sha256, source_path, applied_at, applied_by, status, metadata_json)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON DUPLICATE KEY UPDATE
@@ -142,7 +177,7 @@ final class YamlStateRepository {
 				substr($status, 0, 16),
 				is_string($json) ? $json : '{}',
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 	}
@@ -196,7 +231,7 @@ final class YamlStateRepository {
 				substr($xmlSha256, 0, 64),
 				time(),
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 
@@ -228,7 +263,7 @@ final class YamlStateRepository {
 
 		$json = json_encode($summary, JSON_UNESCAPED_SLASHES);
 
-		db_execute_prepared(
+		$executed = db_execute_prepared(
 			'INSERT INTO plugin_yaml_audit (occurred_at, actor, source, action, plan_hash, status, summary_json)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)',
 			[
@@ -240,11 +275,11 @@ final class YamlStateRepository {
 				substr($status, 0, 16),
 				is_string($json) ? $json : '{}',
 			],
-			true,
+			!$this->packTransaction,
 			$this->connection
 		);
 
-		return function_exists('db_fetch_insert_id') ? (int) db_fetch_insert_id($this->connection) : 0;
+		return $executed && function_exists('db_fetch_insert_id') ? (int) db_fetch_insert_id($this->connection) : 0;
 	}
 
 	/**

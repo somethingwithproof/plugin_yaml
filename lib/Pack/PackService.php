@@ -41,6 +41,9 @@ final class PackService {
 	 */
 	public const LOCKFILE_NAME = 'cacti-pack.lock.yaml';
 
+	/** Allow XML entity expansion and markup beyond the source YAML size. */
+	private const MAX_QUERY_XML_BYTES = 32 * 1024 * 1024;
+
 	/**
 	 * Construct a PackService with optional database state repository and Cacti root path.
 	 *
@@ -142,7 +145,7 @@ final class PackService {
 	 * Compute a deterministic dry-run plan and confirmation hash for applying a pack.
 	 *
 	 * @param string $manifestPath Path to MonitoringPack YAML file.
-	 * @return array{planHash: string, manifest: PackManifest, actions: list<array{type: string, target: string, sha256: string, operation: string}>, errors: list<string>, lockYaml: string, lockSha256: string}
+	 * @return array{planHash: string, manifest: PackManifest, manifestSha256: string, querySourceHashes: array<string, string>, actions: list<array{type: string, target: string, sha256: string, operation: string}>, errors: list<string>, lockYaml: string, lockSha256: string}
 	 */
 	public function plan(string $manifestPath): array {
 		$validation = $this->validate($manifestPath, false);
@@ -162,6 +165,7 @@ final class PackService {
 			'operation' => $existing === null ? 'create' : ($existing['lock_sha256'] === $lockSha256 ? 'noop' : 'update'),
 		];
 
+		$querySourceHashes = [];
 		foreach ($artifacts as $artifact) {
 			if (!is_array($artifact)) {
 				continue;
@@ -174,6 +178,10 @@ final class PackService {
 			$digest = is_string($artifact['compiledSha256'] ?? null)
 				? $artifact['compiledSha256']
 				: (is_string($artifact['sourceSha256'] ?? null) ? $artifact['sourceSha256'] : '');
+
+			if ($type === 'dataQuery' && is_string($artifact['path'] ?? null) && is_string($artifact['sourceSha256'] ?? null)) {
+				$querySourceHashes[$artifact['path']] = $artifact['sourceSha256'];
+			}
 
 			$actions[] = [
 				'type'      => $type,
@@ -189,6 +197,8 @@ final class PackService {
 		return [
 			'planHash'   => $planHash,
 			'manifest'   => $manifest,
+			'manifestSha256' => $validation['manifestSha256'],
+			'querySourceHashes' => $querySourceHashes,
 			'actions'    => $actions,
 			'errors'     => $validation['errors'],
 			'lockYaml'   => $lockYaml,
@@ -200,7 +210,7 @@ final class PackService {
 	 * Apply a validated MonitoringPack after verifying the confirmation plan hash.
 	 *
 	 * Writes compiled Data Query XML files inside allowlisted resource directories
-	 * (when `$cactiBasePath` is configured), writes `cacti-pack.lock.yaml`, and
+	 * for query-only packs, writes `cacti-pack.lock.yaml`, and
 	 * records pack + audit metadata in the repository when present.
 	 *
 	 * @param string $manifestPath Path to MonitoringPack YAML file.
@@ -232,70 +242,112 @@ final class PackService {
 			];
 		}
 
-		$manifest     = $plan['manifest'];
-		$realManifest = PathGuard::assertSafePath($manifestPath);
-		$baseDir      = dirname($realManifest);
-		$writtenFiles = [];
+		$manifest = $plan['manifest'];
+		$result = [
+			'succeeded' => false, 'planHash' => $plan['planHash'], 'lockSha256' => $plan['lockSha256'],
+			'writtenFiles' => [], 'errors' => [],
+		];
 
-		// Compile and write Data Query XML files into confined Cacti resource paths when configured.
-		foreach ($manifest->dataQueries as $relQuery) {
-			$queryFile = PathGuard::resolveConfined($relQuery, $baseDir, true);
-			$compiled  = DataQueryCompiler::compileYaml(PathGuard::readBoundedFile($queryFile));
+		if ($manifest->templates !== [] || $manifest->cascFragments !== []) {
+			$result['errors'][] = 'Pack apply supports Data Query XML only. Import templates and apply CasC fragments separately.';
+			return $result;
+		}
 
-			if ($this->cactiBasePath !== '' && is_dir($this->cactiBasePath)) {
-				$targetPath     = PathGuard::resolveConfined($compiled['outputFile'], $this->cactiBasePath, false);
-				$writtenSha     = PathGuard::writeAtomic($targetPath, $compiled['xml']);
-				$writtenFiles[] = $compiled['outputFile'];
+		if ($manifest->dataQueries !== [] && !is_dir($this->cactiBasePath)) {
+			$result['errors'][] = 'A Cacti base directory is required to install Data Query XML.';
+			return $result;
+		}
 
-				if ($this->repository !== null) {
-					$this->repository->upsertQuery(
-						$compiled['name'],
-						$compiled['kind'],
-						$compiled['outputFile'],
-						$writtenSha
-					);
+		$transaction = false;
+		$previous = [];
+		$files = [];
+		try {
+			$realManifest = PathGuard::assertSafePath($manifestPath);
+			$baseDir = dirname($realManifest);
+			foreach ($manifest->dataQueries as $relQuery) {
+				$file = PathGuard::resolveConfined($relQuery, $baseDir, true);
+				$raw = PathGuard::readBoundedFile($file);
+				if (hash('sha256', $raw) !== ($plan['querySourceHashes'][$relQuery] ?? null)) {
+					throw new YamlException('Data Query changed after planning: ' . $relQuery);
+				}
+				$query = DataQueryCompiler::compileYaml($raw);
+				$path = PathGuard::resolveConfined($query['outputFile'], $this->cactiBasePath, false);
+				if (isset($files[$path])) {
+					throw new YamlException('Duplicate Data Query output: ' . $query['outputFile']);
+				}
+				$files[$path] = ['label' => $query['outputFile'], 'content' => $query['xml'], 'query' => $query];
+			}
+			ksort($files);
+			$lockPath = PathGuard::resolveConfined(self::LOCKFILE_NAME, $baseDir, false);
+			$files[$lockPath] = ['label' => self::LOCKFILE_NAME, 'content' => $plan['lockYaml'], 'query' => null];
+
+			if ($this->repository !== null) {
+				$transaction = $this->repository->beginPackTransaction();
+				if (!$transaction) {
+					throw new YamlException('Cannot begin the pack transaction.');
+				}
+				if (!$this->repository->upsertPack(
+					$manifest->name, $manifest->version, $plan['manifestSha256'],
+					$plan['lockSha256'], $realManifest, $actor, 'applied', $manifest->toArray()
+				)) {
+					throw new YamlException('Cannot record the installed pack.');
+				}
+			}
+
+			foreach ($files as $path => $file) {
+				$query = $file['query'];
+				if ($query !== null && $this->repository !== null && !$this->repository->upsertQuery(
+					$query['name'], $query['kind'], $query['outputFile'], $query['sha256']
+				)) {
+					throw new YamlException('Cannot record Data Query ' . $file['label']);
+				}
+
+				$limit = $query !== null ? self::MAX_QUERY_XML_BYTES : PathGuard::DEFAULT_MAX_BYTES;
+				if (strlen($file['content']) > $limit) {
+					throw new YamlException('Generated file exceeds the size limit: ' . $file['label']);
+				}
+				$old = is_file($path) ? PathGuard::readBoundedFile($path, $limit) : null;
+				PathGuard::writeAtomic($path, $file['content']);
+				$previous[$path] = $old;
+				$result['writtenFiles'][] = $file['label'];
+			}
+
+			if ($this->repository !== null) {
+				$summary = ['pack' => $manifest->name, 'version' => $manifest->version, 'writtenFiles' => $result['writtenFiles']];
+				if ($this->repository->recordAudit($actor, $source, 'pack-apply', $plan['planHash'], 'succeeded', $summary) === 0) {
+					throw new YamlException('Cannot record the pack audit.');
+				}
+				if (!$this->repository->commitPackTransaction()) {
+					throw new YamlException('Cannot commit the pack transaction.');
+				}
+			}
+			$result['succeeded'] = true;
+		} catch (\Throwable $error) {
+			$result['errors'][] = $error->getMessage();
+			$result['writtenFiles'] = [];
+			foreach (array_reverse($previous, true) as $path => $old) {
+				try {
+					if ($old !== null) {
+						PathGuard::writeAtomic($path, $old);
+					} elseif (!unlink($path)) {
+						throw new YamlException('Could not remove ' . $path);
+					}
+				} catch (\Throwable $restoreError) {
+					$result['errors'][] = $restoreError->getMessage();
+					$result['writtenFiles'][] = $files[$path]['label'];
+				}
+			}
+			if ($transaction && $this->repository !== null) {
+				try {
+					if (!$this->repository->rollbackPackTransaction()) {
+						$result['errors'][] = 'Cannot roll back the pack transaction.';
+					}
+				} catch (\Throwable $rollbackError) {
+					$result['errors'][] = $rollbackError->getMessage();
 				}
 			}
 		}
-
-		// Write deterministic lockfile alongside the manifest.
-		$lockPath = PathGuard::resolveConfined(self::LOCKFILE_NAME, $baseDir, false);
-		PathGuard::writeAtomic($lockPath, $plan['lockYaml']);
-		$writtenFiles[] = self::LOCKFILE_NAME;
-
-		if ($this->repository !== null) {
-			$rawManifest = PathGuard::readBoundedFile($realManifest);
-			$this->repository->upsertPack(
-				$manifest->name,
-				$manifest->version,
-				hash('sha256', $rawManifest),
-				$plan['lockSha256'],
-				$realManifest,
-				$actor,
-				'applied',
-				$manifest->toArray()
-			);
-			$this->repository->recordAudit(
-				$actor,
-				$source,
-				'pack-apply',
-				$plan['planHash'],
-				'succeeded',
-				[
-					'pack'         => $manifest->name,
-					'version'      => $manifest->version,
-					'writtenFiles' => $writtenFiles,
-				]
-			);
-		}
-
-		return [
-			'succeeded'    => true,
-			'planHash'     => $plan['planHash'],
-			'lockSha256'   => $plan['lockSha256'],
-			'writtenFiles' => $writtenFiles,
-			'errors'       => [],
-		];
+		return $result;
 	}
 
 	/**

@@ -6,7 +6,7 @@
 
 Cacti 1.2 stores templates and Data Queries as verbose XML documents with opaque 32-hex hash cross-references (`<hash_000103...>`). Reviewing template changes in Git, composing multi-file configuration directories (`casc.d/*.yaml`), and catching inter-parameter misconfigurations before import are error-prone with raw XML alone.
 
-`plugin_yaml` runs with zero runtime Composer dependencies and zero hard imports of companion plugins. It works standalone on Cacti 1.2.31+ and integrates with `plugin_casc`, `plugin_doctor`, `plugin_mcp`, and `plugin_api` through plain-array hook descriptors and static `schema/*.yaml` files when those plugins are installed.
+`plugin_yaml` runs with zero runtime Composer dependencies and zero hard imports of companion plugins. It works standalone on Cacti 1.2.31+ and integrates with `plugin_casc`, `plugin_doctor`, `plugin_mcp`, and `plugin_rest` through plain-array hook descriptors and static `schema/*.yaml` files when those plugins are installed.
 
 ## Architecture
 
@@ -62,7 +62,10 @@ Single-field schema type checks miss contradictions between related parameters. 
 - Emits Draft 2020-12 JSON Schema (`cacti-casc.schema.json`) and Markdown/HTML Reference Documentation.
 
 ### 7. Versioned Monitoring Packs (`lib/Pack/`)
-- Exports, validates, plans, and applies versioned `MonitoringPack` manifests bundling templates, Data Queries, and CasC fragments.
+- Export, validation, lockfile generation, and planning support bundles of templates, Data Queries, and CasC fragments.
+- `pack-apply` installs Data Query XML for query-only packs into the configured Cacti tree. A pack containing templates or CasC fragments stops before any files or installation records change.
+- Pack apply restores previous file contents and rolls back its database transaction when an operation fails. Run standalone query reloads separately from pack deployment when they share destinations. After an abrupt process or host shutdown, verify the installed XML against the lockfile and reapply the reviewed pack if needed.
+- Compile YAML templates with `php plugins/yaml/cli/yaml.php compile --in=template.yaml --out=template.xml` and import native XML with `php cli/import_template.php --filename=template.xml`. For CasC fragments, use the separate `reload --dry-run` and `reload --confirm` commands below with the CasC plugin enabled.
 - Generates and verifies `cacti-pack.lock.yaml` SHA-256 lockfiles and requires an explicit `--confirm=<PLAN_HASH>` confirmation gate on apply.
 
 ### 8. Console UI (3-Tier RBAC) and CLI (`cli/yaml.php`)
@@ -98,8 +101,11 @@ php plugins/yaml/cli/yaml.php reload --source=/etc/cacti/casc.d --confirm=<PLAN_
 php plugins/yaml/cli/yaml.php pack-export --dir=/opt/packs/linux --name=linux-base --version=1.0.0 --out=/opt/packs/linux/pack.yaml
 php plugins/yaml/cli/yaml.php pack-validate --manifest=/opt/packs/linux/pack.yaml --require-lock
 php plugins/yaml/cli/yaml.php pack-plan --manifest=/opt/packs/linux/pack.yaml
+# Install a query-only pack after reviewing its plan
 php plugins/yaml/cli/yaml.php pack-apply --manifest=/opt/packs/linux/pack.yaml --confirm=<PLAN_HASH>
 ```
+
+A confirmed `CactiConfig` reload requires an enabled CasC version that provides configuration reconciliation. The preview binds its confirmation hash to the fragments and CasC’s current plan. If the controller changes, run the preview again. Web users also need the CasC Admin realm. Without the provider, YAML can validate the fragments and compile standalone data queries. Use the CasC CLI to plan and apply controller configuration directly.
 
 ## Requirements and compatibility
 

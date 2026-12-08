@@ -351,7 +351,9 @@ final class EdgeAndCoverageTest extends TestCase {
 			$planRes = $runner->run(['pack-plan', '--manifest=' . $manifestOut]);
 			$this->assertSame(0, $planRes['exitCode']);
 			preg_match('/planHash=([a-f0-9]{64})/', $planRes['stdout'], $m);
-			$this->assertSame(0, $runner->run(['pack-apply', '--manifest=' . $manifestOut, '--confirm=' . $m[1]])['exitCode']);
+			$apply = $runner->run(['pack-apply', '--manifest=' . $manifestOut, '--confirm=' . $m[1]]);
+			$this->assertSame(1, $apply['exitCode']);
+			$this->assertStringContainsString('Data Query XML only', $apply['stderr']);
 
 			// Verify duck-typed object registrar in CascProvider without plugin_casc loaded.
 			$captured  = null;
@@ -498,9 +500,29 @@ YAML;
 			$this->assertFalse($failedNoBase['succeeded']);
 			$this->assertStringContainsString('Cacti base directory', $failedNoBase['message']);
 
-			// Generic CactiConfig standalone reload still succeeds without cactiBasePath.
+			// A validated CactiConfig requires the CasC provider to change controller state.
 			$genericDry = $noBaseService->reload($configFile, true);
-			$this->assertTrue($noBaseService->reload($configFile, false, $genericDry['planHash'])['succeeded']);
+			$this->assertTrue($genericDry['succeeded']);
+			$genericApply = $noBaseService->reload($configFile, false, $genericDry['planHash']);
+			$this->assertFalse($genericApply['succeeded']);
+			$this->assertStringContainsString('CasC', $genericApply['message']);
+
+			$controllerHash = str_repeat('a', 64);
+			$confirmed = [];
+			$delegate = static function (array $doc, string $hash) use (&$controllerHash, &$confirmed): array {
+				if ($hash !== '') {
+					$confirmed[] = $hash;
+				}
+				return ['succeeded' => true, 'planHash' => $controllerHash, 'message' => 'ok', 'errors' => []];
+			};
+			$coupled = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2), null, $delegate, true);
+			$preview = $coupled->reload($configFile, true);
+			$controllerHash = str_repeat('b', 64);
+			$this->assertFalse($coupled->reload($configFile, false, $preview['planHash'])['succeeded']);
+			$this->assertSame([], $confirmed);
+			$fresh = $coupled->reload($configFile, true);
+			$this->assertTrue($coupled->reload($configFile, false, $fresh['planHash'])['succeeded']);
+			$this->assertSame([$controllerHash], $confirmed);
 
 			// 4. Failed upsertQuery must roll back existing XML file contents after XML was actually written.
 			$targetXml = $cactiRoot . '/resource/snmp_queries/order_test.xml';

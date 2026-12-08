@@ -28,7 +28,7 @@ use Somethingwithproof\Yaml\Service\YamlService;
 
 /**
  * Exposes plain-array resource descriptors (`yamlPacks` and `yamlSchema`) for
- * `plugin_api`'s `api_register_resources` hook with zero hard coupling.
+ * `plugin_rest`'s `api_register_resources` hook with zero hard coupling.
  */
 final class ApiResources {
 	/**
@@ -37,7 +37,7 @@ final class ApiResources {
 	private const SCHEMA_PATH = 'schema/yaml.schema.yaml';
 
 	/**
-	 * Build plain-array Google AIP-compatible resource descriptors for `plugin_api`.
+	 * Build plain-array Google AIP-compatible resource descriptors for `plugin_rest`.
 	 *
 	 * @param mixed                   $resources      Existing hook payload.
 	 * @param callable(): YamlService $serviceFactory Lazy service factory.
