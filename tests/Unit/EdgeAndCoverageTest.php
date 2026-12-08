@@ -524,6 +524,29 @@ YAML;
 			$this->assertTrue($coupled->reload($configFile, false, $fresh['planHash'])['succeeded']);
 			$this->assertSame([$controllerHash], $confirmed);
 
+			// Only a template-declaring fragment determines the local directory for CasC.
+			$templateFile = $cactiRoot . '/template.yaml';
+			$templateYaml = "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  templates:\n    - path: router.xml\n";
+			file_put_contents($templateFile, $templateYaml);
+			$bases = [];
+			$templateDelegate = static function (array $doc, string $hash, string $actor, string $channel, ?string $baseDir) use (&$bases, $controllerHash): array {
+				$bases[] = $baseDir;
+				return ['succeeded' => true, 'planHash' => $controllerHash, 'message' => 'ok', 'errors' => []];
+			};
+			$templates = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2), null, $templateDelegate, true);
+			$sources = [$configFile, $templateFile];
+			$templatePreview = $templates->reload($sources, true);
+			$this->assertTrue($templatePreview['succeeded']);
+			$this->assertTrue($templates->reload($sources, false, $templatePreview['planHash'])['succeeded']);
+			$this->assertSame(array_fill(0, 3, realpath($cactiRoot)), $bases);
+
+			$otherFile = $root . '/another-template.yaml';
+			file_put_contents($otherFile, str_replace('router.xml', 'other.xml', $templateYaml));
+			$ambiguous = $templates->reload([$templateFile, $otherFile], true);
+			$this->assertFalse($ambiguous['succeeded']);
+			$this->assertStringContainsString('one manifest directory', $ambiguous['message']);
+			$this->assertCount(3, $bases);
+
 			// 4. Failed upsertQuery must roll back existing XML file contents after XML was actually written.
 			$targetXml = $cactiRoot . '/resource/snmp_queries/order_test.xml';
 			file_put_contents($targetXml, '<interface><name>Previous</name></interface>');

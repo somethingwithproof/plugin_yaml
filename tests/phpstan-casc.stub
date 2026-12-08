@@ -6,4 +6,4 @@
  * @param array<string, mixed> $document
  * @return array{succeeded: bool, planHash: string, message: string, errors: list<string>}
  */
-function casc_reconcile_document(array $document, string $confirm, string $actor, string $source): array {}
+function casc_reconcile_document(array $document, string $confirm, string $actor, string $source, ?string $baseDir = null): array {}

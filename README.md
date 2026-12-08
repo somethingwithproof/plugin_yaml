@@ -105,7 +105,7 @@ php plugins/yaml/cli/yaml.php pack-plan --manifest=/opt/packs/linux/pack.yaml
 php plugins/yaml/cli/yaml.php pack-apply --manifest=/opt/packs/linux/pack.yaml --confirm=<PLAN_HASH>
 ```
 
-A confirmed `CactiConfig` reload requires an enabled CasC version that provides configuration reconciliation. The preview binds its confirmation hash to the fragments and CasC’s current plan. If the controller changes, run the preview again. Web users also need the CasC Admin realm. Without the provider, YAML can validate the fragments and compile standalone data queries. Use the CasC CLI to plan and apply controller configuration directly.
+A confirmed `CactiConfig` reload requires an enabled CasC version that provides configuration reconciliation. Relative template paths resolve from the directory containing the fragment that declares them. Fragments declaring templates in one reload must share that directory. Other fragments can reside elsewhere. The preview binds its confirmation hash to the fragments and CasC’s current plan. If the controller changes, run the preview again. Web users also need the CasC Admin realm. Without the provider, YAML can validate the fragments and compile standalone data queries. Use the CasC CLI to plan and apply controller configuration directly.
 
 ## Requirements and compatibility
 

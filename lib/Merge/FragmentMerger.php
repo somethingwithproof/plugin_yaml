@@ -112,7 +112,7 @@ final class FragmentMerger {
 	 * @param string|list<string> $sources Single file, comma-separated list, or directory paths.
 	 * @param MergePolicy $policy Conflict resolution policy (strict or overlay).
 	 * @param string $listMode List merge mode (replace, append, or mergeByKey).
-	 * @return array{document: array<string, mixed>, files: list<string>, provenance: array<string, string>, placeholders: list<array{path: string, kind: string, target: string, hasDefault: bool}>}
+	 * @return array{document: array<string, mixed>, files: list<string>, templateBaseDirs: list<string>, provenance: array<string, string>, placeholders: list<array{path: string, kind: string, target: string, hasDefault: bool}>}
 	 * @throws YamlException On invalid YAML, path violation, placeholder error, or strict conflict.
 	 */
 	public static function mergeSources(
@@ -122,13 +122,15 @@ final class FragmentMerger {
 	): array {
 		$files     = self::discoverFiles($sources);
 		$fragments = [];
+		$templateBaseDirs = [];
 
 		foreach ($files as $file) {
-			$raw         = PathGuard::readBoundedFile($file, YamlParser::MAX_BYTES);
-			$fragments[] = [
-				'source' => $file,
-				'data'   => YamlParser::parseMap($raw),
-			];
+			$raw = PathGuard::readBoundedFile($file, YamlParser::MAX_BYTES);
+			$data = YamlParser::parseMap($raw);
+			$fragments[] = ['source' => $file, 'data' => $data];
+			if (is_array($data['spec'] ?? null) && !empty($data['spec']['templates'])) {
+				$templateBaseDirs[dirname($file)] = true;
+			}
 		}
 
 		$merged = self::mergeFragments($fragments, $policy, $listMode);
@@ -136,6 +138,7 @@ final class FragmentMerger {
 		return [
 			'document'     => $merged['document'],
 			'files'        => $files,
+			'templateBaseDirs' => array_keys($templateBaseDirs),
 			'provenance'   => $merged['provenance'],
 			'placeholders' => $merged['placeholders'],
 		];
