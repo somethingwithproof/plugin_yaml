@@ -1,0 +1,9 @@
+<?php
+
+// Optional interface supplied by plugin_casc; this file is only read by PHPStan.
+
+/**
+ * @param array<string, mixed> $document
+ * @return array{succeeded: bool, planHash: string, message: string, errors: list<string>}
+ */
+function casc_reconcile_document(array $document, string $confirm, string $actor, string $source): array {}

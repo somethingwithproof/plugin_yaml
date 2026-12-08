@@ -20,6 +20,8 @@ parameters:
   paths:
     - lib
     - setup.php
+  scanFiles:
+    - tests/phpstan-casc.stub
   scanDirectories:
     - %env.CACTI_PATH%/lib
     - %env.CACTI_PATH%/include

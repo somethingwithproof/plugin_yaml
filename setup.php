@@ -252,6 +252,19 @@ function yaml_service(): \Somethingwithproof\Yaml\Service\YamlService {
 	$repo     = new \Somethingwithproof\Yaml\Repository\YamlStateRepository(false);
 	$basePath = is_string($config['base_path'] ?? null) ? $config['base_path'] : '';
 
+	$provider = null;
+	if (function_exists('api_plugin_is_enabled') && api_plugin_is_enabled('casc')) {
+		if (!function_exists('casc_reconcile_document') && $basePath !== '') {
+			$file = function_exists('cacti_plugin_path') ? cacti_plugin_path('casc', 'setup.php') : $basePath . '/plugins/casc/setup.php';
+			if (is_string($file) && is_file($file)) {
+				require_once $file;
+			}
+		}
+		if (function_exists('casc_reconcile_document')) {
+			$provider = 'casc_reconcile_document';
+		}
+	}
+
 	return new \Somethingwithproof\Yaml\Service\YamlService(
 		$settings,
 		$repo,
@@ -259,7 +272,9 @@ function yaml_service(): \Somethingwithproof\Yaml\Service\YamlService {
 		__DIR__,
 		static function (): array {
 			return yaml_collect_schema_hooks();
-		}
+		},
+		$provider,
+		$provider !== null
 	);
 }
 
@@ -408,21 +423,16 @@ function yaml_page_start(): bool {
 }
 
 /**
- * Verify CSRF token for state-changing POST actions when Cacti's csrf-magic
- * library is loaded.
+ * Verify state-changing POST requests with Cacti's form-token validator.
  *
- * @return bool True when CSRF checks pass or are handled upstream.
+ * @return bool True for non-POST requests or a valid form token.
  */
 function yaml_verify_csrf(): bool {
 	if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 		return true;
 	}
 
-	if (function_exists('csrf_check_tokens')) {
-		return (bool) csrf_check_tokens();
-	}
-
-	return true;
+	return function_exists('csrf_check') && csrf_check(false);
 }
 
 /**
@@ -557,7 +567,7 @@ function yaml_abilities_register($registrar): void {
 
 /**
  * Hook `api_register_resources`: expose `yamlPacks` and `yamlSchema` plain-array
- * descriptors for plugin_api.
+ * descriptors for plugin_rest.
  *
  * @param mixed $resources Existing resource descriptors.
  * @return list<array<string, mixed>>

@@ -39,6 +39,21 @@ final class YamlStateRepository {
 	) {
 	}
 
+	/** Begin the pack's metadata and audit transaction. */
+	public function beginPackTransaction(): bool {
+		return db_begin_transaction($this->connection);
+	}
+
+	/** Commit the pack after all its files have been installed. */
+	public function commitPackTransaction(): bool {
+		return db_commit_transaction($this->connection);
+	}
+
+	/** Discard uncommitted pack records after a failed apply. */
+	public function rollbackPackTransaction(): bool {
+		return db_rollback_transaction($this->connection);
+	}
+
 	/**
 	 * Return all installed Monitoring Packs ordered by name.
 	 *
@@ -101,7 +116,7 @@ final class YamlStateRepository {
 	 * @param string $actor Operator identity.
 	 * @param string $status Status string (e.g. `applied`).
 	 * @param array<string, mixed> $metadata Redacted manifest metadata.
-	 * @return void
+	 * @return bool True when the pack row was persisted.
 	 */
 	public function upsertPack(
 		string $name,
@@ -112,14 +127,14 @@ final class YamlStateRepository {
 		string $actor,
 		string $status,
 		array $metadata,
-	): void {
+	): bool {
 		if (!function_exists('db_execute_prepared')) {
-			return;
+			return false;
 		}
 
 		$json = json_encode($metadata, JSON_UNESCAPED_SLASHES);
 
-		db_execute_prepared(
+		return (bool) db_execute_prepared(
 			'INSERT INTO plugin_yaml_packs (name, version, manifest_sha256, lock_sha256, source_path, applied_at, applied_by, status, metadata_json)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON DUPLICATE KEY UPDATE
@@ -228,7 +243,7 @@ final class YamlStateRepository {
 
 		$json = json_encode($summary, JSON_UNESCAPED_SLASHES);
 
-		db_execute_prepared(
+		$executed = db_execute_prepared(
 			'INSERT INTO plugin_yaml_audit (occurred_at, actor, source, action, plan_hash, status, summary_json)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)',
 			[
@@ -244,7 +259,7 @@ final class YamlStateRepository {
 			$this->connection
 		);
 
-		return function_exists('db_fetch_insert_id') ? (int) db_fetch_insert_id($this->connection) : 0;
+		return $executed && function_exists('db_fetch_insert_id') ? (int) db_fetch_insert_id($this->connection) : 0;
 	}
 
 	/**

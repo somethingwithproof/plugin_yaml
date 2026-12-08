@@ -200,7 +200,7 @@ jobs:
         working-directory: cacti/plugins/yaml
         env:
           CACTI_PATH: ${{ github.workspace }}/cacti
-        run: vendor/bin/phpunit -c phpunit-integration.xml
+        run: composer test:integration
 
       - name: Smoke-test CLI commands against live Cacti
         working-directory: cacti

@@ -22,6 +22,7 @@ declare(strict_types=1);
 namespace Somethingwithproof\Yaml\Tests\Integration;
 
 use PHPUnit\Framework\TestCase;
+use Somethingwithproof\Yaml\Pack\PackService;
 use Somethingwithproof\Yaml\Pages;
 use Somethingwithproof\Yaml\Query\DataQueryCompiler;
 use Somethingwithproof\Yaml\Schema;
@@ -32,6 +33,29 @@ use Somethingwithproof\Yaml\Schema;
  * Monitoring Pack persistence, and decoupled ecosystem hooks.
  */
 final class MariaDbIntegrationTest extends TestCase {
+	/** Verify the POST check using a token issued by the installed Cacti version. */
+	public function testWebFormsValidateTheSubmittedCactiToken(): void {
+		$saved = [$_SERVER, $_POST, $GLOBALS['csrf']];
+
+		try {
+			$_SERVER['REQUEST_METHOD'] = 'POST';
+			$_POST = [];
+			$GLOBALS['csrf'] = array_replace($GLOBALS['csrf'], [
+				'auto-session' => false,
+				'session'      => false,
+				'cookie'       => false,
+				'key'          => bin2hex(random_bytes(16)),
+				'secret'       => bin2hex(random_bytes(32)),
+			]);
+
+			$this->assertFalse(yaml_verify_csrf());
+			$_POST[$GLOBALS['csrf']['input-name']] = csrf_get_tokens();
+			$this->assertTrue(yaml_verify_csrf());
+		} finally {
+			[$_SERVER, $_POST, $GLOBALS['csrf']] = $saved;
+		}
+	}
+
 	/**
 	 * Verify schema, hooks, realms, Data Query round-trips, and pack persistence
 	 * against a live Cacti 1.2 MariaDB instance.
@@ -128,7 +152,7 @@ YAML);
 			$this->assertSame('yaml.overview', $debugInfo[0]['id'] ?? null);
 			$this->assertSame('yaml', $debugInfo[0]['plugin'] ?? null);
 
-			// 5. Verify decoupled CasC and API hooks operate cleanly without plugin_casc/plugin_api installed.
+			// 5. Verify decoupled CasC and API hooks operate cleanly without plugin_casc/plugin_rest installed.
 			$providers = yaml_casc_register_providers([]);
 			$this->assertIsArray($providers);
 			$this->assertArrayHasKey('yaml', $providers);
@@ -148,4 +172,69 @@ YAML);
 			@rmdir($packDir);
 		}
 	}
+	/**
+	 * A rejected success audit must roll back installed files and all database rows.
+	 */
+	public function testPackRollsBackFilesAndDatabaseWhenAuditFails(): void {
+		$suffix = bin2hex(random_bytes(4));
+		$root = sys_get_temp_dir() . '/yaml_rollback_' . $suffix;
+		$packDir = $root . '/pack';
+		$cactiDir = $root . '/cacti';
+		$queryDir = $cactiDir . '/resource/snmp_queries';
+		mkdir($packDir . '/queries', 0750, true);
+		mkdir($queryDir, 0750, true);
+
+		$name = 'rollback-' . $suffix;
+		$outputA = 'resource/snmp_queries/a_' . $suffix . '.xml';
+		$outputB = 'resource/snmp_queries/b_' . $suffix . '.xml';
+		$repository = yaml_service()->repository();
+		$service = new PackService($repository, $cactiDir);
+		$trigger = 'yaml_reject_audit_' . $suffix;
+		try {
+			$stock = file_get_contents(getenv('CACTI_PATH') . '/resource/snmp_queries/interface.xml');
+			$this->assertIsString($stock);
+			file_put_contents($packDir . '/queries/a.yaml', DataQueryCompiler::decompile($stock, $outputA));
+			file_put_contents($packDir . '/queries/b.yaml', DataQueryCompiler::decompile($stock, $outputB));
+			$export = $service->export($packDir, $name);
+			$manifest = $packDir . '/pack.yaml';
+			$lockfile = $packDir . '/' . PackService::LOCKFILE_NAME;
+			$oldLock = "# Original formatting\n" . $export['lockYaml'];
+			file_put_contents($manifest, $export['manifestYaml']);
+			file_put_contents($lockfile, $oldLock);
+			file_put_contents($cactiDir . '/' . $outputA, 'Existing query XML');
+			$plan = $service->plan($manifest);
+			$this->assertSame([], $plan['errors']);
+
+			// Only this test actor is rejected. Other audit writes can proceed normally.
+			$this->assertTrue((bool) db_execute("CREATE TRIGGER $trigger BEFORE INSERT ON plugin_yaml_audit
+				FOR EACH ROW BEGIN IF NEW.actor = '$name' THEN
+				SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Test audit unavailable'; END IF; END"));
+			$apply = $service->apply($manifest, $plan['planHash'], $name);
+			$this->assertFalse($apply['succeeded']);
+			$this->assertStringContainsString('Cannot record the pack audit', implode(' ', $apply['errors']));
+			$this->assertSame([], $apply['writtenFiles']);
+			$this->assertSame('Existing query XML', file_get_contents($cactiDir . '/' . $outputA));
+			$this->assertFileDoesNotExist($cactiDir . '/' . $outputB);
+			$this->assertSame($oldLock, file_get_contents($lockfile));
+			$this->assertNull($repository->getPackByName($name));
+			$this->assertSame(0, (int) db_fetch_cell_prepared(
+				'SELECT COUNT(*) FROM plugin_yaml_queries WHERE output_file IN (?, ?)', [$outputA, $outputB]
+			));
+			$this->assertSame(0, (int) db_fetch_cell_prepared(
+				'SELECT COUNT(*) FROM plugin_yaml_audit WHERE actor = ?', [$name]
+			));
+		} finally {
+			db_execute("DROP TRIGGER IF EXISTS $trigger");
+			foreach ([$cactiDir . '/' . $outputA, $cactiDir . '/' . $outputB, $packDir . '/pack.yaml',
+				$packDir . '/' . PackService::LOCKFILE_NAME, $packDir . '/queries/a.yaml', $packDir . '/queries/b.yaml'] as $path) {
+				if (is_file($path)) {
+					unlink($path);
+				}
+			}
+			foreach ([$packDir . '/queries', $packDir, $queryDir, dirname($queryDir), $cactiDir, $root] as $path) {
+				rmdir($path);
+			}
+		}
+	}
+
 }

@@ -24,13 +24,9 @@ if ($cactiRoot === '' || !is_file($cactiRoot . '/include/cli_check.php')) {
 	exit(2);
 }
 
-$previousCwd = getcwd();
-chdir($cactiRoot);
+if (!defined('CACTI_CLI_ONLY') || !isset($GLOBALS['config']['base_path'])) {
+	throw new RuntimeException('Run composer test:integration with CACTI_PATH set so Cacti initializes in global scope.');
+}
 
-require_once $cactiRoot . '/include/cli_check.php';
 require_once dirname(__DIR__) . '/setup.php';
 yaml_boot();
-
-if (is_string($previousCwd)) {
-	chdir($previousCwd);
-}

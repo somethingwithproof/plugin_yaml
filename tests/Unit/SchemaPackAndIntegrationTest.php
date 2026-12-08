@@ -170,11 +170,12 @@ YAML);
 			$badApply = $packService->apply($manifestPath, 'deadbeef');
 			$this->assertFalse($badApply['succeeded']);
 
-			// Exact confirmation hash succeeds, writes Data Query XML and lockfile.
-			$goodApply = $packService->apply($manifestPath, $plan['planHash'], 'ci-admin', 'cli');
-			$this->assertTrue($goodApply['succeeded'], implode('; ', $goodApply['errors']));
-			$this->assertFileExists($cactiRoot . '/resource/snmp_queries/pack_if.xml');
-			$this->assertFileExists($packDir . '/' . PackService::LOCKFILE_NAME);
+			$mixed = $packService->apply($manifestPath, $plan['planHash'], 'ci-admin', 'cli');
+			$this->assertFalse($mixed['succeeded']);
+			$this->assertStringContainsString('Data Query XML only', implode(' ', $mixed['errors']));
+			$this->assertFileDoesNotExist($cactiRoot . '/resource/snmp_queries/pack_if.xml');
+			$this->assertFileDoesNotExist($packDir . '/' . PackService::LOCKFILE_NAME);
+			file_put_contents($packDir . '/' . PackService::LOCKFILE_NAME, $exported['lockYaml']);
 
 			// Validating with --require-lock now passes.
 			$locked = $packService->validate($manifestPath, true);
@@ -185,6 +186,23 @@ YAML);
 			$tampered = $packService->validate($manifestPath, true);
 			$this->assertFalse($tampered['valid']);
 			$this->assertStringContainsString('Lockfile SHA-256 mismatch', implode("\n", $tampered['errors']));
+
+			// Deploy the supported query alone in its own pack.
+			unlink($packDir . '/casc.d/00-site.yaml');
+			unlink($packDir . '/templates/cpu.yaml');
+			unlink($packDir . '/' . PackService::LOCKFILE_NAME);
+			$queryPack = $packService->export($packDir, 'query-pack');
+			file_put_contents($manifestPath, $queryPack['manifestYaml']);
+			$queryPlan = $packService->plan($manifestPath);
+			$missing = (new PackService())->apply($manifestPath, $queryPlan['planHash']);
+			$this->assertFalse($missing['succeeded']);
+			$this->assertSame([], $missing['writtenFiles']);
+
+			$installed = $packService->apply($manifestPath, $queryPlan['planHash']);
+			$this->assertTrue($installed['succeeded'], implode(' ', $installed['errors']));
+			$this->assertSame(['resource/snmp_queries/pack_if.xml', PackService::LOCKFILE_NAME], $installed['writtenFiles']);
+			$this->assertFileExists($cactiRoot . '/resource/snmp_queries/pack_if.xml');
+			$this->assertSame($queryPack['lockYaml'], file_get_contents($packDir . '/' . PackService::LOCKFILE_NAME));
 		} finally {
 			$this->removeTree($root);
 		}
@@ -283,7 +301,8 @@ YAML);
 			$planHash = $m[1];
 
 			$applyReload = $runner->run(['reload', '--source=' . $fragDir, '--confirm=' . $planHash]);
-			$this->assertSame(0, $applyReload['exitCode']);
+			$this->assertSame(1, $applyReload['exitCode']);
+			$this->assertStringContainsString('CasC', $applyReload['stderr']);
 
 			// Verify standalone reload writes SnmpDataQuery XML.
 			$dryQuery = $service->reload($queryFile, true);
@@ -420,7 +439,7 @@ YAML);
 			$valAbilityRes = ($registeredAbilities['yaml-validate-source']['execute'])(1, new \stdClass());
 			$this->assertTrue($valAbilityRes['valid']);
 
-			// Verify canonical plugin_api resource descriptors.
+			// Verify canonical plugin_rest resource descriptors.
 			$apiResources = ApiResources::register([], $factory);
 			$this->assertCount(2, $apiResources);
 			$this->assertSame('yaml', $apiResources[0]['plugin']);

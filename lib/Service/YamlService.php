@@ -64,7 +64,7 @@ final class YamlService {
 	/**
 	 * Optional callback delegating merged CasC reload apply when plugin_casc is installed.
 	 *
-	 * @var (callable(array<string, mixed>, string, string, string): array{succeeded: bool, message: string, errors: list<string>})|null
+	 * @var (callable(array<string, mixed>, string, string, string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null
 	 */
 	private readonly mixed $cascApplyDelegate;
 
@@ -91,7 +91,8 @@ final class YamlService {
 	 * @param string $cactiBasePath Cacti root directory (for plugins/ and resource/ resolution).
 	 * @param string $pluginDir Path to this plugin's root directory (for bundled schema/yaml.schema.yaml).
 	 * @param (callable(): list<array<string, mixed>>)|null $schemaHookCollector Optional collector for dynamic hook schemas.
-	 * @param (callable(array<string, mixed>, string, string, string): array{succeeded: bool, message: string, errors: list<string>})|null $cascApplyDelegate Optional apply delegate when plugin_casc is present.
+	 * @param (callable(array<string, mixed>, string, string, string): array{succeeded: bool, planHash?: string, message: string, errors: list<string>})|null $cascApplyDelegate Optional apply delegate when plugin_casc is present.
+	 * @param bool $planWithCasc Whether the delegate also supports previewing controller changes.
 	 */
 	public function __construct(
 		/**
@@ -112,6 +113,8 @@ final class YamlService {
 		private readonly string $pluginDir = '',
 		?callable $schemaHookCollector = null,
 		?callable $cascApplyDelegate = null,
+		/** Whether the provider returns a controller plan hash during preview. */
+		private readonly bool $planWithCasc = false,
 	) {
 		$this->packs               = new PackService($repository, $cactiBasePath);
 		$this->schemaHookCollector = $schemaHookCollector;
@@ -413,6 +416,21 @@ final class YamlService {
 			];
 		}
 
+		$providerHash = $merged['planHash'];
+		if ($validated['kind'] === 'CactiConfig' && $this->planWithCasc && $this->cascApplyDelegate !== null) {
+			$preview = ($this->cascApplyDelegate)($merged['document'], '', $actor, $channel);
+			if (!$preview['succeeded'] || empty($preview['planHash'])) {
+				return [
+					'succeeded' => false, 'dryRun' => $dryRun, 'planHash' => '',
+					'files' => $merged['files'], 'redactedYaml' => $merged['redactedYaml'],
+					'message' => $preview['message'], 'errors' => $preview['errors'],
+				];
+			}
+			// Bind confirmation to both the source fragments and the current controller state.
+			$providerHash       = $preview['planHash'];
+			$merged['planHash'] = hash('sha256', $merged['planHash'] . $providerHash);
+		}
+
 		if ($dryRun) {
 			return [
 				'succeeded'    => true,
@@ -437,8 +455,8 @@ final class YamlService {
 			];
 		}
 
-		if ($this->cascApplyDelegate !== null) {
-			$result = ($this->cascApplyDelegate)($merged['document'], $merged['planHash'], $actor, $channel);
+		if ($validated['kind'] === 'CactiConfig' && $this->cascApplyDelegate !== null) {
+			$result = ($this->cascApplyDelegate)($merged['document'], $providerHash, $actor, $channel);
 			$this->repository->recordAudit(
 				$actor,
 				$channel,
@@ -464,7 +482,7 @@ final class YamlService {
 			];
 		}
 
-		// Standalone apply mode: handle SnmpDataQuery / ScriptDataQuery or record validated state.
+		// Standalone reload writes data query XML into Cacti.
 		$doc       = $merged['document'];
 		$kind      = $validated['kind'];
 		$compileMs = 0.0;
@@ -580,6 +598,19 @@ final class YamlService {
 					'errors'       => $rollbackErrors,
 				];
 			}
+		} else {
+			$error = $kind === 'CactiConfig'
+				? 'CactiConfig requires a CasC apply provider. Use the CasC plan and apply commands.'
+				: sprintf('Standalone reload cannot apply documents of kind %s.', $kind);
+			$this->repository->recordAudit($actor, $channel, 'reload', $merged['planHash'], 'failed', [
+				'files' => $merged['files'], 'kind' => $kind, 'errors' => [$error],
+			]);
+
+			return [
+				'succeeded' => false, 'dryRun' => false, 'planHash' => $merged['planHash'],
+				'files' => $merged['files'], 'redactedYaml' => $merged['redactedYaml'],
+				'message' => $error, 'errors' => [$error],
+			];
 		}
 
 		$this->repository->recordAudit(
