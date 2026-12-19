@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Codec\YamlParser;
 use Somethingwithproof\Yaml\Query\DataQueryCompiler;
@@ -34,14 +33,8 @@ use Somethingwithproof\Yaml\Template\TemplateDecompiler;
  * Unit tests for lossless bidirectional YAML <-> Cacti XML template compilation
  * and SNMP / Script Data Query YAML validation and compilation.
  */
-final class TemplateAndQueryCompilerTest extends TestCase {
-	/**
-	 * Verify lossless XML -> YAML -> XML -> YAML round-trip across Host, Graph,
-	 * Data, and Data Query templates with symbolic references and hash stability.
-	 *
-	 * @return void
-	 */
-	public function testLosslessTemplateRoundTripAndDeterministicDerivation(): void {
+
+it('lossless template round trip and deterministic derivation', function () {
 		$sampleXml = <<<'XML'
 <cacti>
 	<hash_020103a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1>
@@ -82,19 +75,19 @@ final class TemplateAndQueryCompilerTest extends TestCase {
 XML;
 
 		$yaml1 = TemplateDecompiler::decompile($sampleXml, 'linux_bundle');
-		$this->assertStringContainsString('ref:graph_template/interface_traffic', $yaml1);
-		$this->assertStringContainsString('ref:system/get_snmp_data_indexed', $yaml1);
+		expect($yaml1)->toContain('ref:graph_template/interface_traffic');
+		expect($yaml1)->toContain('ref:system/get_snmp_data_indexed');
 
 		$compiled1 = TemplateCompiler::compileYaml($yaml1);
-		$this->assertStringContainsString('<hash_020103a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1>', $compiled1['xml']);
-		$this->assertStringContainsString('hash_030103bf566c869ac6443b0c75d1c32b5a350e', $compiled1['xml']);
-		$this->assertSame(64, strlen($compiled1['sha256']));
+		expect($compiled1['xml'])->toContain('<hash_020103a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1>');
+		expect($compiled1['xml'])->toContain('hash_030103bf566c869ac6443b0c75d1c32b5a350e');
+		expect(strlen($compiled1['sha256']))->toBe(64);
 
 		$yaml2     = TemplateDecompiler::decompile($compiled1['xml'], 'linux_bundle');
 		$compiled2 = TemplateCompiler::compileYaml($yaml2);
 
-		$this->assertSame($yaml1, $yaml2);
-		$this->assertSame($compiled1['sha256'], $compiled2['sha256']);
+		expect($yaml2)->toBe($yaml1);
+		expect($compiled2['sha256'])->toBe($compiled1['sha256']);
 
 		// Authored from scratch without explicit cactiHash derives deterministic hashes.
 		$authored = <<<'YAML'
@@ -120,23 +113,14 @@ YAML;
 
 		$first  = TemplateCompiler::compileYaml($authored);
 		$second = TemplateCompiler::compileYaml($authored);
-		$this->assertSame($first['sha256'], $second['sha256']);
-		$this->assertSame($first['hashes'], $second['hashes']);
-		$this->assertSame(
-			HashRegistry::deriveHash('custom_metrics', 'gprint_preset', 'gprint_preset/exact'),
-			$first['hashes'][0] === HashRegistry::deriveHash('custom_metrics', 'gprint_preset', 'gprint_preset/exact')
+		expect($second['sha256'])->toBe($first['sha256']);
+		expect($second['hashes'])->toBe($first['hashes']);
+		expect($first['hashes'][0] === HashRegistry::deriveHash('custom_metrics', 'gprint_preset', 'gprint_preset/exact')
 				? $first['hashes'][0]
-				: $first['hashes'][1]
-		);
-	}
+				: $first['hashes'][1])->toBe(HashRegistry::deriveHash('custom_metrics', 'gprint_preset', 'gprint_preset/exact'));
+	});
 
-	/**
-	 * Verify bidirectional SNMP and Script Data Query YAML <-> XML compilation
-	 * and validation error reporting.
-	 *
-	 * @return void
-	 */
-	public function testSnmpAndScriptDataQueryCompilationAndRoundTrip(): void {
+it('snmp and script data query compilation and round trip', function () {
 		$snmpYaml = <<<'YAML'
 apiVersion: cacti.yaml/v1
 kind: SnmpDataQuery
@@ -179,13 +163,13 @@ spec:
 YAML;
 
 		$compiled = DataQueryCompiler::compileYaml($snmpYaml);
-		$this->assertSame('SnmpDataQuery', $compiled['kind']);
-		$this->assertSame('resource/snmp_queries/interface_extended.xml', $compiled['outputFile']);
-		$this->assertStringContainsString('<index_order>ifName:ifIndex</index_order>', $compiled['xml']);
+		expect($compiled['kind'])->toBe('SnmpDataQuery');
+		expect($compiled['outputFile'])->toBe('resource/snmp_queries/interface_extended.xml');
+		expect($compiled['xml'])->toContain('<index_order>ifName:ifIndex</index_order>');
 
 		$decompiled = DataQueryCompiler::decompile($compiled['xml'], $compiled['outputFile']);
 		$recompiled = DataQueryCompiler::compileYaml($decompiled);
-		$this->assertSame($compiled['sha256'], $recompiled['sha256']);
+		expect($recompiled['sha256'])->toBe($compiled['sha256']);
 
 		$scriptYaml = <<<'YAML'
 apiVersion: cacti.yaml/v1
@@ -215,12 +199,12 @@ spec:
 YAML;
 
 		$scriptCompiled = DataQueryCompiler::compileYaml($scriptYaml);
-		$this->assertSame('ScriptDataQuery', $scriptCompiled['kind']);
-		$this->assertStringContainsString('<query_name>device</query_name>', $scriptCompiled['xml']);
+		expect($scriptCompiled['kind'])->toBe('ScriptDataQuery');
+		expect($scriptCompiled['xml'])->toContain('<query_name>device</query_name>');
 
 		$scriptDecompiled = DataQueryCompiler::decompile($scriptCompiled['xml'], $scriptCompiled['outputFile']);
 		$scriptRecompiled = DataQueryCompiler::compileYaml($scriptDecompiled);
-		$this->assertSame($scriptCompiled['sha256'], $scriptRecompiled['sha256']);
+		expect($scriptRecompiled['sha256'])->toBe($scriptCompiled['sha256']);
 
 		// Validate broken Data Query catches bad OID, bad regex, bad outputFile, duplicate case-insensitive field.
 		$badErrors = DataQueryValidator::validate(YamlParser::parseMap(<<<'YAML'
@@ -248,23 +232,18 @@ spec:
 YAML));
 
 		$joined = implode("\n", $badErrors);
-		$this->assertStringContainsString('must end with .xml', $joined);
-		$this->assertStringContainsString('must be a valid dotted numeric OID', $joined);
-		$this->assertStringContainsString('invalid regular expression', $joined);
-		$this->assertStringContainsString('duplicate case-insensitive field', $joined);
-	}
+		expect($joined)->toContain('must end with .xml');
+		expect($joined)->toContain('must be a valid dotted numeric OID');
+		expect($joined)->toContain('invalid regular expression');
+		expect($joined)->toContain('duplicate case-insensitive field');
+	});
 
-	/**
-	 * Verify HashRegistry rejects invalid tags/hashes and formatTag works cleanly.
-	 *
-	 * @return void
-	 */
-	public function testHashRegistryErrorPaths(): void {
-		$this->assertNull(HashRegistry::parseTag('not_a_hash'));
-		$this->assertNull(HashRegistry::parseTag('hash_990103' . str_repeat('a', 32)));
-		$this->assertSame('item', HashRegistry::slugify('!!!'));
+it('hash registry error paths', function () {
+		expect(HashRegistry::parseTag('not_a_hash'))->toBeNull();
+		expect(HashRegistry::parseTag('hash_990103' . str_repeat('a', 32)))->toBeNull();
+		expect(HashRegistry::slugify('!!!'))->toBe('item');
 
-		$this->expectException(YamlException::class);
-		HashRegistry::formatTag('unknown_type', str_repeat('a', 32));
-	}
-}
+		expect(static function (): void {
+			HashRegistry::formatTag('unknown_type', str_repeat('a', 32));
+		})->toThrow(YamlException::class);
+	});

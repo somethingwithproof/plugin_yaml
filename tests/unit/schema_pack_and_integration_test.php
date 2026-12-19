@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Cli\CliRunner;
 use Somethingwithproof\Yaml\Integration\ApiResources;
 use Somethingwithproof\Yaml\Integration\CascProvider;
@@ -45,19 +44,36 @@ use Somethingwithproof\Yaml\Ui\PagesRenderer;
  * Packs, YamlService, CLI subcommands, Console UI renderer, and decoupled
  * ecosystem hooks (CasC, Doctor, MCP, API).
  */
-final class SchemaPackAndIntegrationTest extends TestCase {
-	/**
-	 * Verify Drupal-style static schema discovery, dynamic hook merging, Draft 2020-12
-	 * JSON Schema output, and Config/State split Reference rendering.
-	 *
-	 * @return void
-	 */
-	public function testSchemaDiscoveryGenerationAndReferenceRendering(): void {
+
+function wm_test_schema_pack_and_integration_test_removeTree(string $dir) {
+		if (!is_dir($dir)) {
+			return;
+		}
+
+		$items = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+			\RecursiveIteratorIterator::CHILD_FIRST
+		);
+
+		foreach ($items as $item) {
+			if ($item instanceof \SplFileInfo) {
+				if ($item->isDir()) {
+					@rmdir($item->getPathname());
+				} else {
+					@unlink($item->getPathname());
+				}
+			}
+		}
+
+		@rmdir($dir);
+	}
+
+it('schema discovery generation and reference rendering', function () {
 		$pluginRoot = dirname(__DIR__, 2);
 		$static     = StaticSchemaLoader::discover('', [$pluginRoot . '/schema/yaml.schema.yaml']);
-		$this->assertArrayHasKey('yaml', $static);
-		$this->assertArrayHasKey('mergePolicy', $static['yaml']['config']);
-		$this->assertTrue($static['yaml']['state']['installedPacksCount']['readOnly']);
+		expect($static)->toHaveKey('yaml');
+		expect($static['yaml']['config'])->toHaveKey('mergePolicy');
+		expect($static['yaml']['state']['installedPacksCount']['readOnly'])->toBeTrue();
 
 		$merged = SchemaGenerator::mergeDescriptors($static, [
 			[
@@ -75,31 +91,26 @@ final class SchemaPackAndIntegrationTest extends TestCase {
 		]);
 
 		$schema = SchemaGenerator::generate($merged);
-		$this->assertSame(SchemaGenerator::DRAFT_2020_12, $schema['$schema']);
-		$this->assertArrayHasKey('yaml', $schema['properties']['spec']['properties']['plugins']['properties']);
-		$this->assertArrayHasKey('thold', $schema['properties']['spec']['properties']['plugins']['properties']);
-		$this->assertArrayHasKey('thold', $schema['$defs']['pluginState']['properties']);
+		expect($schema['$schema'])->toBe(SchemaGenerator::DRAFT_2020_12);
+		expect($schema['properties']['spec']['properties']['plugins']['properties'])->toHaveKey('yaml');
+		expect($schema['properties']['spec']['properties']['plugins']['properties'])->toHaveKey('thold');
+		expect($schema['$defs']['pluginState']['properties'])->toHaveKey('thold');
 
 		$json = SchemaGenerator::toJson($merged);
-		$this->assertNotNull(json_decode($json, true));
+		expect(json_decode($json, true))->not->toBeNull();
 
 		$md = ReferenceRenderer::renderMarkdown($merged);
-		$this->assertStringContainsString('Declarative Config (`spec.plugins.yaml`)', $md);
-		$this->assertStringContainsString('Runtime State (Read-Only)', $md);
+		expect($md)->toContain('Declarative Config (`spec.plugins.yaml`)');
+		expect($md)->toContain('Runtime State (Read-Only)');
 
 		$html = ReferenceRenderer::renderHtml($merged);
-		$this->assertStringContainsString('Declarative Config', $html);
-		$this->assertStringContainsString('Runtime State (Read-Only)', $html);
-		$this->assertStringContainsString('No plugin schemas', ReferenceRenderer::renderHtml([]));
-		$this->assertStringContainsString('No plugin schemas', ReferenceRenderer::renderMarkdown([]));
-	}
+		expect($html)->toContain('Declarative Config');
+		expect($html)->toContain('Runtime State (Read-Only)');
+		expect(ReferenceRenderer::renderHtml([]))->toContain('No plugin schemas');
+		expect(ReferenceRenderer::renderMarkdown([]))->toContain('No plugin schemas');
+	});
 
-	/**
-	 * Verify MonitoringPack export, validate, plan, confirmation hash, apply, and lockfile drift detection.
-	 *
-	 * @return void
-	 */
-	public function testMonitoringPackLifecycleAndLockfileVerification(): void {
+it('monitoring pack lifecycle and lockfile verification', function () {
 		$root      = sys_get_temp_dir() . '/plugin_yaml_pack_' . bin2hex(random_bytes(4));
 		$packDir   = $root . '/pack';
 		$cactiRoot = $root . '/cacti';
@@ -156,36 +167,36 @@ YAML);
 			file_put_contents($manifestPath, $exported['manifestYaml']);
 
 			$manifestObj = PackManifest::fromYaml($exported['manifestYaml']);
-			$this->assertSame('linux-pack', $manifestObj->name);
-			$this->assertSame('1.2.0', $manifestObj->version);
+			expect($manifestObj->name)->toBe('linux-pack');
+			expect($manifestObj->version)->toBe('1.2.0');
 
 			$validated = $packService->validate($manifestPath, false);
-			$this->assertTrue($validated['valid'], implode('; ', $validated['errors']));
+			expect($validated['valid'])->toBeTrue();
 
 			$plan = $packService->plan($manifestPath);
-			$this->assertSame([], $plan['errors']);
-			$this->assertSame(64, strlen($plan['planHash']));
+			expect($plan['errors'])->toBe([]);
+			expect(strlen($plan['planHash']))->toBe(64);
 
 			// Wrong confirmation hash must fail cleanly.
 			$badApply = $packService->apply($manifestPath, 'deadbeef');
-			$this->assertFalse($badApply['succeeded']);
+			expect($badApply['succeeded'])->toBeFalse();
 
 			$mixed = $packService->apply($manifestPath, $plan['planHash'], 'ci-admin', 'cli');
-			$this->assertFalse($mixed['succeeded']);
-			$this->assertStringContainsString('Data Query XML only', implode(' ', $mixed['errors']));
-			$this->assertFileDoesNotExist($cactiRoot . '/resource/snmp_queries/pack_if.xml');
-			$this->assertFileDoesNotExist($packDir . '/' . PackService::LOCKFILE_NAME);
+			expect($mixed['succeeded'])->toBeFalse();
+			expect(implode(' ', $mixed['errors']))->toContain('Data Query XML only');
+			expect($cactiRoot . '/resource/snmp_queries/pack_if.xml')->not->toBeFile();
+			expect($packDir . '/' . PackService::LOCKFILE_NAME)->not->toBeFile();
 			file_put_contents($packDir . '/' . PackService::LOCKFILE_NAME, $exported['lockYaml']);
 
 			// Validating with --require-lock now passes.
 			$locked = $packService->validate($manifestPath, true);
-			$this->assertTrue($locked['valid']);
+			expect($locked['valid'])->toBeTrue();
 
 			// Tampering an artifact breaks lockfile verification.
 			file_put_contents($packDir . '/casc.d/00-site.yaml', "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  sites:\n    - name: tampered\n");
 			$tampered = $packService->validate($manifestPath, true);
-			$this->assertFalse($tampered['valid']);
-			$this->assertStringContainsString('Lockfile SHA-256 mismatch', implode("\n", $tampered['errors']));
+			expect($tampered['valid'])->toBeFalse();
+			expect(implode("\n", $tampered['errors']))->toContain('Lockfile SHA-256 mismatch');
 
 			// Deploy the supported query alone in its own pack.
 			unlink($packDir . '/casc.d/00-site.yaml');
@@ -195,14 +206,14 @@ YAML);
 			file_put_contents($manifestPath, $queryPack['manifestYaml']);
 			$queryPlan = $packService->plan($manifestPath);
 			$missing = (new PackService())->apply($manifestPath, $queryPlan['planHash']);
-			$this->assertFalse($missing['succeeded']);
-			$this->assertSame([], $missing['writtenFiles']);
+			expect($missing['succeeded'])->toBeFalse();
+			expect($missing['writtenFiles'])->toBe([]);
 
 			$installed = $packService->apply($manifestPath, $queryPlan['planHash']);
-			$this->assertTrue($installed['succeeded'], implode(' ', $installed['errors']));
-			$this->assertSame(['resource/snmp_queries/pack_if.xml', PackService::LOCKFILE_NAME], $installed['writtenFiles']);
-			$this->assertFileExists($cactiRoot . '/resource/snmp_queries/pack_if.xml');
-			$this->assertSame($queryPack['lockYaml'], file_get_contents($packDir . '/' . PackService::LOCKFILE_NAME));
+			expect($installed['succeeded'])->toBeTrue();
+			expect($installed['writtenFiles'])->toBe(['resource/snmp_queries/pack_if.xml', PackService::LOCKFILE_NAME]);
+			expect($cactiRoot . '/resource/snmp_queries/pack_if.xml')->toBeFile();
+			expect(file_get_contents($packDir . '/' . PackService::LOCKFILE_NAME))->toBe($queryPack['lockYaml']);
 			// XML entity escaping can expand a valid query beyond the YAML input limit.
 			unlink($packDir . '/' . PackService::LOCKFILE_NAME);
 			$queryPath = $packDir . '/queries/if.yaml';
@@ -210,38 +221,32 @@ YAML);
 			$input = str_replace("spec:\n", "spec:\n  description: \"" . str_repeat('&', 1_000_000) . "\"\n", $input);
 			file_put_contents($queryPath, $input);
 			$expanded = $packService->plan($manifestPath);
-			$this->assertTrue($packService->apply($manifestPath, $expanded['planHash'])['succeeded']);
+			expect($packService->apply($manifestPath, $expanded['planHash'])['succeeded'])->toBeTrue();
 			$xmlPath = $cactiRoot . '/resource/snmp_queries/pack_if.xml';
 			clearstatcache(true, $xmlPath);
-			$this->assertGreaterThan(4_194_304, filesize($xmlPath));
-			$this->assertTrue($packService->apply($manifestPath, $expanded['planHash'])['succeeded']);
+			expect(filesize($xmlPath))->toBeGreaterThan(4_194_304);
+			expect($packService->apply($manifestPath, $expanded['planHash'])['succeeded'])->toBeTrue();
 		} finally {
-			$this->removeTree($root);
+			wm_test_schema_pack_and_integration_test_removeTree($root);
 		}
-	}
+	});
 
-	public function testExplicitPackConnectionOwnsItsTransaction(): void {
+it('explicit pack connection owns its transaction', function () {
 		$pdo = new \PDO('sqlite::memory:');
 		$pdo->exec('CREATE TABLE seen (id INTEGER)');
 		$repo = new YamlStateRepository($pdo);
-		$this->assertTrue($repo->beginPackTransaction());
+		expect($repo->beginPackTransaction())->toBeTrue();
 		$pdo->exec('INSERT INTO seen VALUES (1)');
-		$this->assertTrue($repo->commitPackTransaction());
-		$this->assertFalse($pdo->inTransaction());
-		$this->assertTrue($repo->beginPackTransaction());
+		expect($repo->commitPackTransaction())->toBeTrue();
+		expect($pdo->inTransaction())->toBeFalse();
+		expect($repo->beginPackTransaction())->toBeTrue();
 		$pdo->exec('INSERT INTO seen VALUES (2)');
 		$pdo->rollBack();
-		$this->assertTrue($repo->rollbackPackTransaction());
-		$this->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM seen')->fetchColumn());
-	}
+		expect($repo->rollbackPackTransaction())->toBeTrue();
+		expect((int) $pdo->query('SELECT COUNT(*) FROM seen')->fetchColumn())->toBe(1);
+	});
 
-	/**
-	 * Verify all CLI subcommands, YamlService standalone reload, Console renderer,
-	 * Settings, Pages, Log, and decoupled ecosystem hooks (CasC, Doctor, MCP, API).
-	 *
-	 * @return void
-	 */
-	public function testCliServiceRendererAndAllEcosystemHooks(): void {
+it('cli service renderer and all ecosystem hooks', function () {
 		$root      = sys_get_temp_dir() . '/plugin_yaml_cli_' . bin2hex(random_bytes(4));
 		$cactiRoot = $root . '/cacti';
 		$fragDir   = $root . '/casc.d';
@@ -288,78 +293,78 @@ YAML);
 				'yaml_pack_dir'              => $root,
 				'yaml_uninstall_keep_tables' => 'on',
 			]);
-			$this->assertSame([$fragDir], $settings->sourcePaths);
-			$this->assertSame(MergePolicy::STRICT, $settings->mergePolicy);
-			$this->assertTrue($settings->uninstallKeepTables);
-			$this->assertArrayHasKey('yaml_merge_policy', Settings::form());
-			$this->assertCount(3, Pages::realms());
-			$this->assertCount(3, Pages::menu());
-			$this->assertCount(3, Pages::navigation());
-			$this->assertContains('plugins.php', Pages::upgradeTriggers());
+			expect($settings->sourcePaths)->toBe([$fragDir]);
+			expect($settings->mergePolicy)->toBe(MergePolicy::STRICT);
+			expect($settings->uninstallKeepTables)->toBeTrue();
+			expect(Settings::form())->toHaveKey('yaml_merge_policy');
+			expect(Pages::realms())->toHaveCount(3);
+			expect(Pages::menu())->toHaveCount(3);
+			expect(Pages::navigation())->toHaveCount(3);
+			expect(Pages::upgradeTriggers())->toContain('plugins.php');
 
 			Log::info('info-test');
 			Log::warning('warn-test');
 			Log::error('err-test');
-			$this->assertNotEmpty($GLOBALS['__yaml_log']);
+			expect($GLOBALS['__yaml_log'])->not->toBeEmpty();
 
 			$pluginDir = dirname(__DIR__, 2);
 			$service   = new YamlService($settings, new YamlStateRepository(false), $cactiRoot, $pluginDir);
 			$runner    = new CliRunner($service);
 
-			$this->assertSame(0, $runner->run(['help'])['exitCode']);
-			$this->assertSame(2, $runner->run(['unknown-cmd'])['exitCode']);
+			expect($runner->run(['help'])['exitCode'])->toBe(0);
+			expect($runner->run(['unknown-cmd'])['exitCode'])->toBe(2);
 
 			$schemaOut = $root . '/cacti-casc.schema.json';
-			$this->assertSame(0, $runner->run(['schema', '--out=' . $schemaOut])['exitCode']);
-			$this->assertFileExists($schemaOut);
-			$this->assertSame(0, $runner->run(['schema', '--reference=markdown'])['exitCode']);
+			expect($runner->run(['schema', '--out=' . $schemaOut])['exitCode'])->toBe(0);
+			expect($schemaOut)->toBeFile();
+			expect($runner->run(['schema', '--reference=markdown'])['exitCode'])->toBe(0);
 
 			$xmlOut  = $root . '/compiled_query.xml';
 			$yamlOut = $root . '/decompiled_query.yaml';
-			$this->assertSame(0, $runner->run(['compile', '--in=' . $queryFile, '--out=' . $xmlOut])['exitCode']);
-			$this->assertSame(0, $runner->run(['decompile', '--in=' . $xmlOut, '--out=' . $yamlOut, '--name=resource/snmp_queries/cli_if.xml'])['exitCode']);
-			$this->assertSame(0, $runner->run(['merge', '--source=' . $fragDir])['exitCode']);
-			$this->assertSame(0, $runner->run(['validate', '--source=' . $fragDir])['exitCode']);
+			expect($runner->run(['compile', '--in=' . $queryFile, '--out=' . $xmlOut])['exitCode'])->toBe(0);
+			expect($runner->run(['decompile', '--in=' . $xmlOut, '--out=' . $yamlOut, '--name=resource/snmp_queries/cli_if.xml'])['exitCode'])->toBe(0);
+			expect($runner->run(['merge', '--source=' . $fragDir])['exitCode'])->toBe(0);
+			expect($runner->run(['validate', '--source=' . $fragDir])['exitCode'])->toBe(0);
 
 			$dryReload = $runner->run(['reload', '--source=' . $fragDir, '--dry-run']);
-			$this->assertSame(0, $dryReload['exitCode']);
-			$this->assertMatchesRegularExpression('/planHash=([a-f0-9]{64})/', $dryReload['stdout']);
+			expect($dryReload['exitCode'])->toBe(0);
+			expect($dryReload['stdout'])->toMatch('/planHash=([a-f0-9]{64})/');
 			preg_match('/planHash=([a-f0-9]{64})/', $dryReload['stdout'], $m);
 			$planHash = $m[1];
 
 			$applyReload = $runner->run(['reload', '--source=' . $fragDir, '--confirm=' . $planHash]);
-			$this->assertSame(1, $applyReload['exitCode']);
-			$this->assertStringContainsString('CasC', $applyReload['stderr']);
+			expect($applyReload['exitCode'])->toBe(1);
+			expect($applyReload['stderr'])->toContain('CasC');
 
 			// Verify standalone reload writes SnmpDataQuery XML.
 			$dryQuery = $service->reload($queryFile, true);
-			$this->assertTrue($dryQuery['succeeded']);
+			expect($dryQuery['succeeded'])->toBeTrue();
 			$appliedQuery = $service->reload($queryFile, false, $dryQuery['planHash']);
-			$this->assertTrue($appliedQuery['succeeded']);
-			$this->assertFileExists($cactiRoot . '/resource/snmp_queries/cli_if.xml');
+			expect($appliedQuery['succeeded'])->toBeTrue();
+			expect($cactiRoot . '/resource/snmp_queries/cli_if.xml')->toBeFile();
 
 			// Verify Console UI renderer outputs escaped HTML cleanly.
 			$viewHtml = PagesRenderer::renderViewPage($service->exportRedactedState(), $service->discoverSchemas(), [], []);
-			$this->assertStringContainsString('Current Configuration', $viewHtml);
+			expect($viewHtml)->toContain('Current Configuration');
 			$adminHtml = PagesRenderer::renderAdminPlan($planHash, "a: 1\n", [], 'Ready');
-			$this->assertStringContainsString('Confirm &amp; Apply Reload', $adminHtml);
+			expect($adminHtml)->toContain('Confirm &amp; Apply Reload');
 			$errHtml = PagesRenderer::renderOperatorResult(null, null, ['bad <script>']);
-			$this->assertStringContainsString('&lt;script&gt;', $errHtml);
+			expect($errHtml)->toContain('&lt;script&gt;');
 
 			// Verify decoupled CasC hooks (plain array descriptor mode AND duck-typed registrar).
 			$factory = static fn (): YamlService => $service;
 			$providers = CascProvider::registerProvider([], $factory);
-			$this->assertIsArray($providers);
-			$this->assertArrayHasKey('yaml', $providers);
-			$this->assertSame([], ($providers['yaml']['validate'])(['mergePolicy' => 'strict']));
-			$this->assertNotEmpty(($providers['yaml']['validate'])(['mergePolicy' => 'bogus']));
-			$this->assertIsArray(($providers['yaml']['export'])(['omitSecrets' => true]));
-			$this->assertNotEmpty(($providers['yaml']['plan'])(['mergePolicy' => 'overlay'], []));
-			$this->assertTrue(($providers['yaml']['apply'])(['mergePolicy' => 'overlay'], $planHash, [])['ok']);
+			expect($providers)->toBeArray();
+			expect($providers)->toHaveKey('yaml');
+			expect(($providers['yaml']['validate'])(['mergePolicy' => 'strict']))->toBe([]);
+			expect(($providers['yaml']['validate'])(['mergePolicy' => 'bogus']))->not->toBeEmpty();
+			expect(($providers['yaml']['export'])(['omitSecrets' => true]))->toBeArray();
+			expect(($providers['yaml']['plan'])(['mergePolicy' => 'overlay'], []))->not->toBeEmpty();
+			expect(($providers['yaml']['apply'])(['mergePolicy' => 'overlay'], $planHash, [])['ok'])->toBeTrue();
 
 			$compilers = CascProvider::registerTemplateCompilers([]);
-			$this->assertCount(1, $compilers);
-			$this->assertSame(['yaml', 'yml'], $compilers[0]['extensions']);
+			expect($compilers)->toHaveCount(1);
+			expect($compilers[0]['extensions'])->toBe(['yaml', 'yml']);
 			$compiledXml = ($compilers[0]['compile'])(<<<'YAML'
 apiVersion: cacti.yaml/v1
 kind: CactiTemplateBundle
@@ -373,12 +378,12 @@ spec:
         name: Normal
         gprint_text: '%8.2lf %s'
 YAML);
-			$this->assertIsString($compiledXml);
-			$this->assertStringContainsString('<cacti>', $compiledXml);
+			expect($compiledXml)->toBeString();
+			expect($compiledXml)->toContain('<cacti>');
 
 			$described = CascProvider::describeSchema([], $pluginDir);
-			$this->assertCount(1, $described);
-			$this->assertSame('yaml', $described[0]['plugin']);
+			expect($described)->toHaveCount(1);
+			expect($described[0]['plugin'])->toBe('yaml');
 
 			// Verify Doctor checks in mode=list (no factory calls) and mode=run.
 			$factoryCalls = 0;
@@ -396,39 +401,39 @@ YAML);
 				$cactiRoot,
 				['mode' => 'list', 'plugin' => 'yaml']
 			);
-			$this->assertSame(0, $factoryCalls);
-			$this->assertCount(3, $listChecks);
+			expect($factoryCalls)->toBe(0);
+			expect($listChecks)->toHaveCount(3);
 
 			foreach ($listChecks as $check) {
-				$this->assertStringStartsWith('yaml.', $check['id']);
-				$this->assertSame('yaml', $check['plugin']);
-				$this->assertSame('info', $check['status']);
+				expect($check['id'])->toStartWith('yaml.');
+				expect($check['plugin'])->toBe('yaml');
+				expect($check['status'])->toBe('info');
 			}
 
 			$checks = DoctorChecks::build($factory, static fn (): Settings => $settings, $cactiRoot, ['mode' => 'run', 'plugin' => 'yaml']);
-			$this->assertCount(3, $checks);
+			expect($checks)->toHaveCount(3);
 
 			foreach ($checks as $check) {
-				$this->assertStringStartsWith('yaml.', $check['id']);
-				$this->assertSame('yaml', $check['plugin']);
-				$this->assertSame('YAML', $check['category']);
-				$this->assertNotSame('', $check['title']);
-				$this->assertSame('ok', $check['status'], $check['id'] . ': ' . $check['message']);
-				$this->assertNotSame('', $check['message']);
-				$this->assertIsArray($check['details']);
-				$this->assertIsString($check['remediation']);
+				expect($check['id'])->toStartWith('yaml.');
+				expect($check['plugin'])->toBe('yaml');
+				expect($check['category'])->toBe('YAML');
+				expect($check['title'])->not->toBe('');
+				expect($check['status'])->toBe('ok', $check['id'] . ': ' . $check['message']);
+				expect($check['message'])->not->toBe('');
+				expect($check['details'])->toBeArray();
+				expect($check['remediation'])->toBeString();
 			}
 
 			// Verify Doctor debug info canonical section shape.
 			$debugSections = DoctorChecks::debugInfo($factory, static fn (): Settings => $settings, '0.1.0');
-			$this->assertCount(1, $debugSections);
-			$this->assertSame('yaml.overview', $debugSections[0]['id']);
-			$this->assertSame('yaml', $debugSections[0]['plugin']);
-			$this->assertSame('strict', $debugSections[0]['fields']['merge_policy']['value']);
+			expect($debugSections)->toHaveCount(1);
+			expect($debugSections[0]['id'])->toBe('yaml.overview');
+			expect($debugSections[0]['plugin'])->toBe('yaml');
+			expect($debugSections[0]['fields']['merge_policy']['value'])->toBe('strict');
 
 			foreach ($debugSections[0]['fields'] as $fieldKey => $field) {
-				$this->assertIsString($field['label'], 'Field label must be string: ' . $fieldKey);
-				$this->assertTrue(is_scalar($field['value']), 'Field value must be scalar: ' . $fieldKey);
+				expect($field['label'])->toBeString();
+				expect(is_scalar($field['value']))->toBeTrue();
 			}
 
 			// Verify MCP abilities registration & execution.
@@ -455,80 +460,50 @@ YAML);
 			};
 
 			McpAbilities::register($mockRegistrar, $factory, static fn (int $uid): bool => $uid === 1);
-			$this->assertArrayHasKey('yaml-get-schema', $registeredAbilities);
-			$this->assertArrayHasKey('yaml-list-packs', $registeredAbilities);
-			$this->assertArrayHasKey('yaml-validate-source', $registeredAbilities);
+			expect($registeredAbilities)->toHaveKey('yaml-get-schema');
+			expect($registeredAbilities)->toHaveKey('yaml-list-packs');
+			expect($registeredAbilities)->toHaveKey('yaml-validate-source');
 
 			$schemaAbilityRes = ($registeredAbilities['yaml-get-schema']['execute'])(1, new \stdClass());
-			$this->assertContains('yaml', $schemaAbilityRes['plugins']);
+			expect($schemaAbilityRes['plugins'])->toContain('yaml');
 			$packsAbilityRes = ($registeredAbilities['yaml-list-packs']['execute'])(1, new \stdClass());
-			$this->assertSame(0, $packsAbilityRes['count']);
+			expect($packsAbilityRes['count'])->toBe(0);
 			$valAbilityRes = ($registeredAbilities['yaml-validate-source']['execute'])(1, new \stdClass());
-			$this->assertTrue($valAbilityRes['valid']);
+			expect($valAbilityRes['valid'])->toBeTrue();
 
 			// Verify canonical plugin_rest resource descriptors.
 			$apiResources = ApiResources::register([], $factory);
-			$this->assertCount(2, $apiResources);
-			$this->assertSame('yaml', $apiResources[0]['plugin']);
-			$this->assertSame('yamlPacks', $apiResources[0]['collection']);
-			$this->assertSame('yaml_view.php', $apiResources[0]['realm_read']);
-			$this->assertSame([], ($apiResources[0]['handlers']['list'])(['user_id' => 1]));
-			$this->assertNull(($apiResources[0]['handlers']['get'])('missing', ['user_id' => 1]));
+			expect($apiResources)->toHaveCount(2);
+			expect($apiResources[0]['plugin'])->toBe('yaml');
+			expect($apiResources[0]['collection'])->toBe('yamlPacks');
+			expect($apiResources[0]['realm_read'])->toBe('yaml_view.php');
+			expect(($apiResources[0]['handlers']['list'])(['user_id' => 1]))->toBe([]);
+			expect(($apiResources[0]['handlers']['get'])('missing', ['user_id' => 1]))->toBeNull();
 
-			$this->assertSame('yaml', $apiResources[1]['plugin']);
-			$this->assertSame('yamlSchema', $apiResources[1]['collection']);
-			$this->assertSame('yaml_view.php', $apiResources[1]['realm_read']);
-			$this->assertCount(1, ($apiResources[1]['handlers']['list'])(['user_id' => 1]));
-			$this->assertArrayHasKey('$schema', ($apiResources[1]['handlers']['get'])('current', ['user_id' => 1]));
-			$this->assertNull(($apiResources[1]['handlers']['get'])('unknown', ['user_id' => 1]));
+			expect($apiResources[1]['plugin'])->toBe('yaml');
+			expect($apiResources[1]['collection'])->toBe('yamlSchema');
+			expect($apiResources[1]['realm_read'])->toBe('yaml_view.php');
+			expect(($apiResources[1]['handlers']['list'])(['user_id' => 1]))->toHaveCount(1);
+			expect(($apiResources[1]['handlers']['get'])('current', ['user_id' => 1]))->toHaveKey('$schema');
+			expect(($apiResources[1]['handlers']['get'])('unknown', ['user_id' => 1]))->toBeNull();
 
 			// Verify setup.php metadata (including quoted INFO longname) & standalone hook wrappers.
 			$versionInfo = plugin_yaml_version();
-			$this->assertSame('yaml', $versionInfo['name']);
-			$this->assertSame('YAML Templates, Schema & CasC Fragments', $versionInfo['longname']);
-			$this->assertArrayHasKey('doctor_register_debug_info', \Somethingwithproof\Yaml\Schema::HOOKS);
-			$this->assertTrue(yaml_php_supported());
-			$this->assertTrue(yaml_verify_csrf());
+			expect($versionInfo['name'])->toBe('yaml');
+			expect($versionInfo['longname'])->toBe('YAML Templates, Schema & CasC Fragments');
+			expect(\Somethingwithproof\Yaml\Schema::HOOKS)->toHaveKey('doctor_register_debug_info');
+			expect(yaml_php_supported())->toBeTrue();
+			expect(yaml_verify_csrf())->toBeTrue();
 
 			$hookChecks = yaml_doctor_register_checks(['mode' => 'list', 'plugin' => 'yaml']);
-			$this->assertCount(3, $hookChecks);
-			$this->assertArrayNotHasKey('mode', $hookChecks);
+			expect($hookChecks)->toHaveCount(3);
+			expect($hookChecks)->not->toHaveKey('mode');
 
 			$hookDebug = yaml_doctor_register_debug_info(['plugin' => 'yaml']);
-			$this->assertCount(1, $hookDebug);
-			$this->assertArrayNotHasKey('plugin', $hookDebug);
-			$this->assertSame('yaml.overview', $hookDebug[0]['id']);
+			expect($hookDebug)->toHaveCount(1);
+			expect($hookDebug)->not->toHaveKey('plugin');
+			expect($hookDebug[0]['id'])->toBe('yaml.overview');
 		} finally {
-			$this->removeTree($root);
+			wm_test_schema_pack_and_integration_test_removeTree($root);
 		}
-	}
-
-	/**
-	 * Recursively remove a temporary test directory tree.
-	 *
-	 * @param string $dir Directory path to remove.
-	 * @return void
-	 */
-	private function removeTree(string $dir): void {
-		if (!is_dir($dir)) {
-			return;
-		}
-
-		$items = new \RecursiveIteratorIterator(
-			new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
-			\RecursiveIteratorIterator::CHILD_FIRST
-		);
-
-		foreach ($items as $item) {
-			if ($item instanceof \SplFileInfo) {
-				if ($item->isDir()) {
-					@rmdir($item->getPathname());
-				} else {
-					@unlink($item->getPathname());
-				}
-			}
-		}
-
-		@rmdir($dir);
-	}
-}
+	});
