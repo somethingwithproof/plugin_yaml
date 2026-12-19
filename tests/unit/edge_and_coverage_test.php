@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Cli\CliRunner;
 use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Codec\YamlParser;
@@ -42,23 +41,35 @@ use Somethingwithproof\Yaml\Ui\PagesRenderer;
  * CLI pack/error paths, Doctor warning/critical paths, StaticSchemaLoader plugin
  * scanning, and Console UI populated views.
  */
-final class EdgeAndCoverageTest extends TestCase {
-	/**
-	 * Reset global DB mock after each test.
-	 *
-	 * @return void
-	 */
-	protected function tearDown(): void {
-		$GLOBALS['__yaml_db_mock'] = null;
+
+function wm_test_edge_and_coverage_test_removeTree(string $dir) {
+		if (!is_dir($dir)) {
+			return;
+		}
+
+		$items = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+			\RecursiveIteratorIterator::CHILD_FIRST
+		);
+
+		foreach ($items as $item) {
+			if ($item instanceof \SplFileInfo) {
+				if ($item->isDir()) {
+					@rmdir($item->getPathname());
+				} else {
+					@unlink($item->getPathname());
+				}
+			}
+		}
+
+		@rmdir($dir);
 	}
 
-	/**
-	 * Verify Schema lifecycle methods including migration, downgrade refusal,
-	 * missing-table failure, hooks check, and uninstall helpers.
-	 *
-	 * @return void
-	 */
-	public function testSchemaMigrationAndLifecycleBranches(): void {
+afterEach(function () {
+		$GLOBALS['__yaml_db_mock'] = null;
+	});
+
+it('schema migration and lifecycle branches', function () {
 		$db = new class {
 			/** @var array<string, string> */
 			public array $settings = [];
@@ -144,37 +155,31 @@ final class EdgeAndCoverageTest extends TestCase {
 		$GLOBALS['__yaml_db_mock'] = $db;
 		$schema                    = new Schema(false);
 
-		$this->assertSame(0, $schema->storedVersion());
-		$this->assertFalse($schema->isCurrent());
-		$this->assertTrue($schema->migrate());
-		$this->assertTrue($schema->isCurrent());
-		$this->assertSame('0.1.0', $schema->recordedPluginVersion());
-		$this->assertTrue($schema->pluginEnabled());
-		$this->assertTrue($schema->hooksRegistered());
+		expect($schema->storedVersion())->toBe(0);
+		expect($schema->isCurrent())->toBeFalse();
+		expect($schema->migrate())->toBeTrue();
+		expect($schema->isCurrent())->toBeTrue();
+		expect($schema->recordedPluginVersion())->toBe('0.1.0');
+		expect($schema->pluginEnabled())->toBeTrue();
+		expect($schema->hooksRegistered())->toBeTrue();
 
 		$schema->recordPluginVersion('0.2.0', 'Author', 'https://example.org');
 		$schema->untrackTables();
 		$schema->forgetVersion();
-		$this->assertSame(0, $schema->storedVersion());
+		expect($schema->storedVersion())->toBe(0);
 
 		// Refuses downgrade when stored version > code version.
 		$db->settings['yaml_schema_version'] = '99';
-		$this->assertFalse($schema->migrate());
+		expect($schema->migrate())->toBeFalse();
 
 		// Fails cleanly when table creation fails.
 		$db->settings['yaml_schema_version'] = '0';
 		$db->tables                          = [];
 		$db->failTableCreate                 = true;
-		$this->assertFalse($schema->migrate());
-	}
+		expect($schema->migrate())->toBeFalse();
+	});
 
-	/**
-	 * Verify YamlStateRepository CRUD, ApiResources populated responses, Doctor warning/critical
-	 * branches, and PagesRenderer populated tables.
-	 *
-	 * @return void
-	 */
-	public function testRepositoryCrudDoctorWarningsAndPopulatedUi(): void {
+it('repository crud doctor warnings and populated ui', function () {
 		$root      = sys_get_temp_dir() . '/plugin_yaml_edge_' . bin2hex(random_bytes(4));
 		$cactiRoot = $root . '/cacti';
 		mkdir($cactiRoot . '/resource/snmp_queries', 0750, true);
@@ -289,44 +294,44 @@ final class EdgeAndCoverageTest extends TestCase {
 			$repo                      = new YamlStateRepository(false);
 
 			$repo->upsertPack('net-pack', '2.0.0', str_repeat('a', 64), str_repeat('b', 64), '/packs/net.yaml', 'admin', 'applied', ['name' => 'net-pack']);
-			$this->assertTrue($repo->upsertQuery('drifted', 'SnmpDataQuery', 'resource/snmp_queries/drifted.xml', str_repeat('0', 64)));
+			expect($repo->upsertQuery('drifted', 'SnmpDataQuery', 'resource/snmp_queries/drifted.xml', str_repeat('0', 64)))->toBeTrue();
 			$auditId = $repo->recordAudit('admin', 'cli', 'reload', str_repeat('c', 64), 'succeeded', ['ok' => true]);
 
-			$this->assertGreaterThan(0, $auditId);
-			$this->assertCount(1, $repo->listPacks());
-			$this->assertNotNull($repo->getPackByName('net-pack'));
-			$this->assertCount(1, $repo->listQueries());
-			$this->assertCount(1, $repo->getRecentAudits(10));
+			expect($auditId)->toBeGreaterThan(0);
+			expect($repo->listPacks())->toHaveCount(1);
+			expect($repo->getPackByName('net-pack'))->not->toBeNull();
+			expect($repo->listQueries())->toHaveCount(1);
+			expect($repo->getRecentAudits(10))->toHaveCount(1);
 
 			// Verify plugin directory schema discovery loads valid demo plugin and isolates foreign-slug plugin.
 			$discovered = StaticSchemaLoader::discover($cactiRoot . '/plugins');
-			$this->assertArrayHasKey('demo', $discovered);
-			$this->assertArrayNotHasKey('bad', $discovered);
+			expect($discovered)->toHaveKey('demo');
+			expect($discovered)->not->toHaveKey('bad');
 
 			// Missing source triggers Doctor warning + critical fragment check + query checksum drift warning.
 			$settings = new Settings([$root . '/does-not-exist.yaml'], MergePolicy::STRICT, $root, false);
 			$service  = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2));
 
 			$checks = DoctorChecks::build(static fn (): YamlService => $service, static fn (): Settings => $settings, $cactiRoot);
-			$this->assertSame('warn', $checks[0]['status']);
-			$this->assertSame('fail', $checks[1]['status']);
-			$this->assertSame('warn', $checks[2]['status']);
+			expect($checks[0]['status'])->toBe('warn');
+			expect($checks[1]['status'])->toBe('fail');
+			expect($checks[2]['status'])->toBe('warn');
 
 			// Verify populated UI tables render packs and audits.
 			$html = PagesRenderer::renderViewPage($service->exportRedactedState(), $service->discoverSchemas(), $repo->listPacks(), $repo->getRecentAudits(10));
-			$this->assertStringContainsString('net-pack', $html);
-			$this->assertStringContainsString('reload', $html);
+			expect($html)->toContain('net-pack');
+			expect($html)->toContain('reload');
 
 			// Verify ApiResources populated pack list, get, & codec closures.
 			$resources = ApiResources::register([], static fn (): YamlService => $service);
 			$packList  = ($resources[0]['handlers']['list'])(['user_id' => 1]);
-			$this->assertCount(1, $packList);
-			$this->assertSame('net-pack', $packList[0]['id']);
+			expect($packList)->toHaveCount(1);
+			expect($packList[0]['id'])->toBe('net-pack');
 			$packEntry = ($resources[0]['handlers']['get'])('net-pack', ['user_id' => 1]);
-			$this->assertIsArray($packEntry);
-			$this->assertSame('2.0.0', $packEntry['version']);
-			$this->assertSame(['a' => 1], ($resources[0]['codec']['decode'])("a: 1\n"));
-			$this->assertSame("a: 1\n", ($resources[0]['codec']['encode'])(['a' => 1]));
+			expect($packEntry)->toBeArray();
+			expect($packEntry['version'])->toBe('2.0.0');
+			expect(($resources[0]['codec']['decode'])("a: 1\n"))->toBe(['a' => 1]);
+			expect(($resources[0]['codec']['encode'])(['a' => 1]))->toBe("a: 1\n");
 
 			// Verify CLI pack-export, pack-validate, pack-plan, pack-apply, and error exit codes.
 			$packDir = $root . '/cli_pack';
@@ -334,26 +339,26 @@ final class EdgeAndCoverageTest extends TestCase {
 			file_put_contents($packDir . '/casc.d/00-base.yaml', "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  sites:\n    - name: s1\n");
 
 			$runner = new CliRunner($service);
-			$this->assertSame(2, $runner->run(['decompile'])['exitCode']);
-			$this->assertSame(2, $runner->run(['compile'])['exitCode']);
-			$this->assertSame(2, $runner->run(['merge'])['exitCode']);
-			$this->assertSame(2, $runner->run(['validate'])['exitCode']);
-			$this->assertSame(2, $runner->run(['reload'])['exitCode']);
-			$this->assertSame(2, $runner->run(['pack-export'])['exitCode']);
-			$this->assertSame(2, $runner->run(['pack-validate'])['exitCode']);
-			$this->assertSame(2, $runner->run(['pack-plan'])['exitCode']);
-			$this->assertSame(2, $runner->run(['pack-apply'])['exitCode']);
+			expect($runner->run(['decompile'])['exitCode'])->toBe(2);
+			expect($runner->run(['compile'])['exitCode'])->toBe(2);
+			expect($runner->run(['merge'])['exitCode'])->toBe(2);
+			expect($runner->run(['validate'])['exitCode'])->toBe(2);
+			expect($runner->run(['reload'])['exitCode'])->toBe(2);
+			expect($runner->run(['pack-export'])['exitCode'])->toBe(2);
+			expect($runner->run(['pack-validate'])['exitCode'])->toBe(2);
+			expect($runner->run(['pack-plan'])['exitCode'])->toBe(2);
+			expect($runner->run(['pack-apply'])['exitCode'])->toBe(2);
 
 			$manifestOut = $packDir . '/pack.yaml';
-			$this->assertSame(0, $runner->run(['pack-export', '--dir=' . $packDir, '--name=cli-pack', '--version=1.0.0', '--out=' . $manifestOut])['exitCode']);
-			$this->assertSame(0, $runner->run(['pack-validate', '--manifest=' . $manifestOut, '--require-lock'])['exitCode']);
+			expect($runner->run(['pack-export', '--dir=' . $packDir, '--name=cli-pack', '--version=1.0.0', '--out=' . $manifestOut])['exitCode'])->toBe(0);
+			expect($runner->run(['pack-validate', '--manifest=' . $manifestOut, '--require-lock'])['exitCode'])->toBe(0);
 
 			$planRes = $runner->run(['pack-plan', '--manifest=' . $manifestOut]);
-			$this->assertSame(0, $planRes['exitCode']);
+			expect($planRes['exitCode'])->toBe(0);
 			preg_match('/planHash=([a-f0-9]{64})/', $planRes['stdout'], $m);
 			$apply = $runner->run(['pack-apply', '--manifest=' . $manifestOut, '--confirm=' . $m[1]]);
-			$this->assertSame(1, $apply['exitCode']);
-			$this->assertStringContainsString('Data Query XML only', $apply['stderr']);
+			expect($apply['exitCode'])->toBe(1);
+			expect($apply['stderr'])->toContain('Data Query XML only');
 
 			// Verify duck-typed object registrar in CascProvider without plugin_casc loaded.
 			$captured  = null;
@@ -377,11 +382,11 @@ final class EdgeAndCoverageTest extends TestCase {
 				}
 			};
 			CascProvider::registerProvider($registrar, static fn (): YamlService => $service);
-			$this->assertIsArray($captured);
-			$this->assertSame('yaml', $captured['slug']);
+			expect($captured)->toBeArray();
+			expect($captured['slug'])->toBe('yaml');
 
 			// Verify MCP userHasViewRealm returns false when userId <= 0.
-			$this->assertFalse(McpAbilities::userHasViewRealm(0));
+			expect(McpAbilities::userHasViewRealm(0))->toBeFalse();
 
 			// Verify YamlParser rejects undefined alias, bad block scalar, and bad double-quote escapes.
 			foreach (["a: *missing\n", "a: \"bad\\q\"\n", "a: 'unterminated\n", "a: [1, 2\n", "a: {x: 1\n"] as $badYaml) {
@@ -389,21 +394,15 @@ final class EdgeAndCoverageTest extends TestCase {
 					YamlParser::parse($badYaml);
 					$this->fail('Expected YamlException for: ' . $badYaml);
 				} catch (YamlException $e) {
-					$this->assertNotEmpty($e->getMessage());
+					expect($e->getMessage())->not->toBeEmpty();
 				}
 			}
 		} finally {
-			$this->removeTree($root);
+			wm_test_edge_and_coverage_test_removeTree($root);
 		}
-	}
+	});
 
-	/**
-	 * Verify planHash binds field ordering and lossless scalar encodings, Data Query reload fails
-	 * without a usable Cacti base, and failed tracking writes roll back the XML file and report failure.
-	 *
-	 * @return void
-	 */
-	public function testReloadPlanHashIntegrityMissingBaseFailureAndTrackingRollback(): void {
+it('reload plan hash integrity missing base failure and tracking rollback', function () {
 		$root      = sys_get_temp_dir() . '/plugin_yaml_reload_guard_' . bin2hex(random_bytes(4));
 		$cactiRoot = $root . '/cacti';
 		mkdir($cactiRoot . '/resource/snmp_queries', 0750, true);
@@ -469,13 +468,13 @@ YAML;
 			file_put_contents($queryFile, $queryYamlA);
 			$dryA  = $service->reload($queryFile, true);
 			$dryA2 = $service->reload($queryFile, true);
-			$this->assertTrue($dryA['succeeded']);
-			$this->assertSame($dryA['planHash'], $dryA2['planHash']);
+			expect($dryA['succeeded'])->toBeTrue();
+			expect($dryA2['planHash'])->toBe($dryA['planHash']);
 
 			file_put_contents($queryFile, $queryYamlB);
 			$dryB = $service->reload($queryFile, true);
-			$this->assertTrue($dryB['succeeded']);
-			$this->assertNotSame($dryA['planHash'], $dryB['planHash']);
+			expect($dryB['succeeded'])->toBeTrue();
+			expect($dryB['planHash'])->not->toBe($dryA['planHash']);
 
 			// Restore version A at $queryFile for subsequent reload checks.
 			file_put_contents($queryFile, $queryYamlA);
@@ -484,28 +483,28 @@ YAML;
 			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1\n");
 			$hashLf  = $service->mergeSources($configFile)['planHash'];
 			$hashLf2 = $service->mergeSources($configFile)['planHash'];
-			$this->assertSame($hashLf, $hashLf2);
+			expect($hashLf2)->toBe($hashLf);
 
 			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\r\\nb\"\n  num: 1\n");
 			$hashCrlf = $service->mergeSources($configFile)['planHash'];
-			$this->assertNotSame($hashLf, $hashCrlf);
+			expect($hashCrlf)->not->toBe($hashLf);
 
 			file_put_contents($configFile, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  note: \"a\\nb\"\n  num: 1.0\n");
 			$hashFloat = $service->mergeSources($configFile)['planHash'];
-			$this->assertNotSame($hashLf, $hashFloat);
+			expect($hashFloat)->not->toBe($hashLf);
 
 			// 3. Confirmed Data Query reload with empty or missing cactiBasePath must fail.
 			$noBaseService = new YamlService($settings, $repo, '', dirname(__DIR__, 2));
 			$failedNoBase  = $noBaseService->reload($queryFile, false, $dryA['planHash']);
-			$this->assertFalse($failedNoBase['succeeded']);
-			$this->assertStringContainsString('Cacti base directory', $failedNoBase['message']);
+			expect($failedNoBase['succeeded'])->toBeFalse();
+			expect($failedNoBase['message'])->toContain('Cacti base directory');
 
 			// A validated CactiConfig requires the CasC provider to change controller state.
 			$genericDry = $noBaseService->reload($configFile, true);
-			$this->assertTrue($genericDry['succeeded']);
+			expect($genericDry['succeeded'])->toBeTrue();
 			$genericApply = $noBaseService->reload($configFile, false, $genericDry['planHash']);
-			$this->assertFalse($genericApply['succeeded']);
-			$this->assertStringContainsString('CasC', $genericApply['message']);
+			expect($genericApply['succeeded'])->toBeFalse();
+			expect($genericApply['message'])->toContain('CasC');
 
 			$controllerHash = str_repeat('a', 64);
 			$confirmed = [];
@@ -518,11 +517,11 @@ YAML;
 			$coupled = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2), null, $delegate, true);
 			$preview = $coupled->reload($configFile, true);
 			$controllerHash = str_repeat('b', 64);
-			$this->assertFalse($coupled->reload($configFile, false, $preview['planHash'])['succeeded']);
-			$this->assertSame([], $confirmed);
+			expect($coupled->reload($configFile, false, $preview['planHash'])['succeeded'])->toBeFalse();
+			expect($confirmed)->toBe([]);
 			$fresh = $coupled->reload($configFile, true);
-			$this->assertTrue($coupled->reload($configFile, false, $fresh['planHash'])['succeeded']);
-			$this->assertSame([$controllerHash], $confirmed);
+			expect($coupled->reload($configFile, false, $fresh['planHash'])['succeeded'])->toBeTrue();
+			expect($confirmed)->toBe([$controllerHash]);
 
 			// Only a template-declaring fragment determines the local directory for CasC.
 			$templateFile = $cactiRoot . '/template.yaml';
@@ -536,16 +535,16 @@ YAML;
 			$templates = new YamlService($settings, $repo, $cactiRoot, dirname(__DIR__, 2), null, $templateDelegate, true);
 			$sources = [$configFile, $templateFile];
 			$templatePreview = $templates->reload($sources, true);
-			$this->assertTrue($templatePreview['succeeded']);
-			$this->assertTrue($templates->reload($sources, false, $templatePreview['planHash'])['succeeded']);
-			$this->assertSame(array_fill(0, 3, realpath($cactiRoot)), $bases);
+			expect($templatePreview['succeeded'])->toBeTrue();
+			expect($templates->reload($sources, false, $templatePreview['planHash'])['succeeded'])->toBeTrue();
+			expect($bases)->toBe(array_fill(0, 3, realpath($cactiRoot)));
 
 			$otherFile = $root . '/another-template.yaml';
 			file_put_contents($otherFile, str_replace('router.xml', 'other.xml', $templateYaml));
 			$ambiguous = $templates->reload([$templateFile, $otherFile], true);
-			$this->assertFalse($ambiguous['succeeded']);
-			$this->assertStringContainsString('one manifest directory', $ambiguous['message']);
-			$this->assertCount(3, $bases);
+			expect($ambiguous['succeeded'])->toBeFalse();
+			expect($ambiguous['message'])->toContain('one manifest directory');
+			expect($bases)->toHaveCount(3);
 
 			// 4. Failed upsertQuery must roll back existing XML file contents after XML was actually written.
 			$targetXml = $cactiRoot . '/resource/snmp_queries/order_test.xml';
@@ -591,53 +590,23 @@ YAML;
 			$GLOBALS['__yaml_db_mock'] = $failingDb;
 
 			$failedExisting = $service->reload($queryFile, false, $dryA['planHash']);
-			$this->assertFalse($failedExisting['succeeded']);
-			$this->assertCount(1, $failingDb->writtenXmlSnapshots);
-			$this->assertIsString($failingDb->writtenXmlSnapshots[0]);
-			$this->assertStringContainsString('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>', $failingDb->writtenXmlSnapshots[0]);
-			$this->assertSame('<interface><name>Previous</name></interface>', file_get_contents($targetXml));
-			$this->assertSame('failed', $failingDb->audits[0]['status'] ?? '');
+			expect($failedExisting['succeeded'])->toBeFalse();
+			expect($failingDb->writtenXmlSnapshots)->toHaveCount(1);
+			expect($failingDb->writtenXmlSnapshots[0])->toBeString();
+			expect($failingDb->writtenXmlSnapshots[0])->toContain('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>');
+			expect(file_get_contents($targetXml))->toBe('<interface><name>Previous</name></interface>');
+			expect($failingDb->audits[0]['status'] ?? '')->toBe('failed');
 
 			// 5. Failed upsertQuery on a brand-new file must remove the newly written XML file.
 			unlink($targetXml);
 			$failedNew = $service->reload($queryFile, false, $dryA['planHash']);
-			$this->assertFalse($failedNew['succeeded']);
-			$this->assertCount(2, $failingDb->writtenXmlSnapshots);
-			$this->assertIsString($failingDb->writtenXmlSnapshots[1]);
-			$this->assertStringContainsString('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>', $failingDb->writtenXmlSnapshots[1]);
-			$this->assertFileDoesNotExist($targetXml);
-			$this->assertSame('failed', $failingDb->audits[1]['status'] ?? '');
+			expect($failedNew['succeeded'])->toBeFalse();
+			expect($failingDb->writtenXmlSnapshots)->toHaveCount(2);
+			expect($failingDb->writtenXmlSnapshots[1])->toBeString();
+			expect($failingDb->writtenXmlSnapshots[1])->toContain('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>');
+			expect($targetXml)->not->toBeFile();
+			expect($failingDb->audits[1]['status'] ?? '')->toBe('failed');
 		} finally {
-			$this->removeTree($root);
+			wm_test_edge_and_coverage_test_removeTree($root);
 		}
-	}
-
-	/**
-	 * Recursively remove a temporary directory tree.
-	 *
-	 * @param string $dir Directory path.
-	 * @return void
-	 */
-	private function removeTree(string $dir): void {
-		if (!is_dir($dir)) {
-			return;
-		}
-
-		$items = new \RecursiveIteratorIterator(
-			new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
-			\RecursiveIteratorIterator::CHILD_FIRST
-		);
-
-		foreach ($items as $item) {
-			if ($item instanceof \SplFileInfo) {
-				if ($item->isDir()) {
-					@rmdir($item->getPathname());
-				} else {
-					@unlink($item->getPathname());
-				}
-			}
-		}
-
-		@rmdir($dir);
-	}
-}
+	});

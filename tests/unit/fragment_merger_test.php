@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Merge\FragmentMerger;
 use Somethingwithproof\Yaml\Merge\MergePolicy;
@@ -31,13 +30,8 @@ use Somethingwithproof\Yaml\Merge\PlaceholderParser;
  * Unit tests for JCasC-style multi-file fragment merging, list merge modes,
  * strict conflict detection, and placeholder inspection.
  */
-final class FragmentMergerTest extends TestCase {
-	/**
-	 * Verify lexical directory merging, deep map merge, mergeByKey lists, and provenance.
-	 *
-	 * @return void
-	 */
-	public function testDirectoryMergeByKeyAndStrictVsOverlay(): void {
+
+it('directory merge by key and strict vs overlay', function () {
 		$dir = sys_get_temp_dir() . '/plugin_yaml_merge_' . bin2hex(random_bytes(4));
 		mkdir($dir, 0750, true);
 
@@ -75,13 +69,13 @@ YAML);
 		try {
 			$merged = FragmentMerger::mergeSources($dir, MergePolicy::STRICT, MergePolicy::LIST_MERGE_BY_KEY);
 
-			$this->assertCount(2, $merged['files']);
-			$this->assertStringEndsWith('00-base.yaml', $merged['files'][0]);
-			$this->assertStringEndsWith('10-extra.yaml', $merged['files'][1]);
-			$this->assertCount(2, $merged['document']['spec']['devices']);
-			$this->assertSame('Edge Router 01', $merged['document']['spec']['devices'][0]['description']);
-			$this->assertSame('sjc', $merged['document']['spec']['devices'][0]['site']);
-			$this->assertCount(2, $merged['placeholders']);
+			expect($merged['files'])->toHaveCount(2);
+			expect($merged['files'][0])->toEndWith('00-base.yaml');
+			expect($merged['files'][1])->toEndWith('10-extra.yaml');
+			expect($merged['document']['spec']['devices'])->toHaveCount(2);
+			expect($merged['document']['spec']['devices'][0]['description'])->toBe('Edge Router 01');
+			expect($merged['document']['spec']['devices'][0]['site'])->toBe('sjc');
+			expect($merged['placeholders'])->toHaveCount(2);
 
 			// Add conflicting scalar file to test strict rejection vs overlay override.
 			file_put_contents($dir . '/20-override.yaml', <<<'YAML'
@@ -95,52 +89,41 @@ YAML);
 				FragmentMerger::mergeSources($dir, MergePolicy::STRICT);
 				$this->fail('Expected strict scalar conflict failure.');
 			} catch (YamlException $e) {
-				$this->assertStringContainsString('conflicting scalar', $e->getMessage());
+				expect($e->getMessage())->toContain('conflicting scalar');
 			}
 
 			$overlaid = FragmentMerger::mergeSources($dir, MergePolicy::OVERLAY);
-			$this->assertSame(60, $overlaid['document']['spec']['settings']['values']['poller_interval']);
+			expect($overlaid['document']['spec']['settings']['values']['poller_interval'])->toBe(60);
 		} finally {
 			array_map('unlink', glob($dir . '/*.yaml') ?: []);
 			@rmdir($dir);
 		}
-	}
+	});
 
-	/**
-	 * Verify replace and append list merge modes plus invalid placeholder rejection.
-	 *
-	 * @return void
-	 */
-	public function testListModesAndPlaceholderValidation(): void {
+it('list modes and placeholder validation', function () {
 		$fragments = [
 			['source' => 'a.yaml', 'data' => ['tags' => ['one', 'two']]],
 			['source' => 'b.yaml', 'data' => ['tags' => ['three']]],
 		];
 
 		$replaced = FragmentMerger::mergeFragments($fragments, MergePolicy::OVERLAY, MergePolicy::LIST_REPLACE);
-		$this->assertSame(['three'], $replaced['document']['tags']);
+		expect($replaced['document']['tags'])->toBe(['three']);
 
 		$appended = FragmentMerger::mergeFragments($fragments, MergePolicy::OVERLAY, MergePolicy::LIST_APPEND);
-		$this->assertSame(['one', 'two', 'three'], $appended['document']['tags']);
+		expect($appended['document']['tags'])->toBe(['one', 'two', 'three']);
 
 		$bad = PlaceholderParser::inspect([
 			'a' => '${file:relative/path}',
 			'b' => '${bad-var}',
 			'c' => 'vault:../bad',
 		]);
-		$this->assertCount(3, $bad['errors']);
-		$this->assertTrue(PlaceholderParser::containsPlaceholder('vault:a#b'));
-		$this->assertTrue(PlaceholderParser::containsPlaceholder('${ENV_VAR}'));
-		$this->assertFalse(PlaceholderParser::containsPlaceholder('plain text'));
-	}
+		expect($bad['errors'])->toHaveCount(3);
+		expect(PlaceholderParser::containsPlaceholder('vault:a#b'))->toBeTrue();
+		expect(PlaceholderParser::containsPlaceholder('${ENV_VAR}'))->toBeTrue();
+		expect(PlaceholderParser::containsPlaceholder('plain text'))->toBeFalse();
+	});
 
-	/**
-	 * Verify explicit comma-separated sources merge in lexical order and mergeByKey re-evaluates
-	 * higher-priority natural keys when introduced by an earlier fragment.
-	 *
-	 * @return void
-	 */
-	public function testExplicitSourceLexicalPrecedenceAndNaturalKeyPromotion(): void {
+it('explicit source lexical precedence and natural key promotion', function () {
 		$dir = sys_get_temp_dir() . '/plugin_yaml_lex_' . bin2hex(random_bytes(4));
 		mkdir($dir, 0750, true);
 		file_put_contents($dir . '/a.yaml', "setting: from-a\n");
@@ -149,9 +132,9 @@ YAML);
 		try {
 			// Supply z.yaml before a.yaml; lexical order applies a.yaml first and z.yaml last.
 			$merged = FragmentMerger::mergeSources($dir . '/z.yaml,' . $dir . '/a.yaml', MergePolicy::OVERLAY);
-			$this->assertStringEndsWith('a.yaml', $merged['files'][0]);
-			$this->assertStringEndsWith('z.yaml', $merged['files'][1]);
-			$this->assertSame('from-z', $merged['document']['setting']);
+			expect($merged['files'][0])->toEndWith('a.yaml');
+			expect($merged['files'][1])->toEndWith('z.yaml');
+			expect($merged['document']['setting'])->toBe('from-z');
 		} finally {
 			@unlink($dir . '/a.yaml');
 			@unlink($dir . '/z.yaml');
@@ -170,9 +153,9 @@ YAML);
 			MergePolicy::LIST_MERGE_BY_KEY
 		);
 
-		$this->assertCount(2, $promoted['document']['devices']);
-		$this->assertSame('r1', $promoted['document']['devices'][0]['hostname']);
-		$this->assertSame('r2', $promoted['document']['devices'][1]['hostname']);
+		expect($promoted['document']['devices'])->toHaveCount(2);
+		expect($promoted['document']['devices'][0]['hostname'])->toBe('r1');
+		expect($promoted['document']['devices'][1]['hostname'])->toBe('r2');
 
 		// Reindexing collisions during key promotion must reconcile via merge policy rather than dropping fields.
 		$reindexed = FragmentMerger::mergeFragments(
@@ -185,10 +168,9 @@ YAML);
 			MergePolicy::LIST_MERGE_BY_KEY
 		);
 
-		$this->assertCount(2, $reindexed['document']['devices']);
-		$this->assertSame('shared', $reindexed['document']['devices'][0]['hostname']);
-		$this->assertSame('A', $reindexed['document']['devices'][0]['keep']);
-		$this->assertSame('B', $reindexed['document']['devices'][0]['other']);
-		$this->assertSame('new', $reindexed['document']['devices'][1]['hostname']);
-	}
-}
+		expect($reindexed['document']['devices'])->toHaveCount(2);
+		expect($reindexed['document']['devices'][0]['hostname'])->toBe('shared');
+		expect($reindexed['document']['devices'][0]['keep'])->toBe('A');
+		expect($reindexed['document']['devices'][0]['other'])->toBe('B');
+		expect($reindexed['document']['devices'][1]['hostname'])->toBe('new');
+	});
