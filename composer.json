@@ -10,6 +10,7 @@
     "ext-libxml": "*"
   },
   "require-dev": {
+    "pestphp/pest": "^3.8",
     "phpstan/phpstan": "^2.1",
     "phpunit/phpunit": "^11.5"
   },
@@ -24,11 +25,14 @@
     }
   },
   "scripts": {
-    "test": "phpunit -c phpunit.xml",
-    "test:integration": "@php -d auto_prepend_file=\"$CACTI_PATH/include/cli_check.php\" vendor/bin/phpunit -c phpunit-integration.xml",
+    "test": "pest -c phpunit.xml",
+    "test:integration": "@php -d auto_prepend_file=\"$CACTI_PATH/include/cli_check.php\" vendor/bin/pest -c phpunit-integration.xml",
     "phpstan": "phpstan analyse -c phpstan.neon --memory-limit=1G --no-progress"
   },
   "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    },
     "sort-packages": true
   }
 }

@@ -63,7 +63,7 @@ YAML;
 
 		expect(static function () use ($bomb): void {
 			YamlParser::parse($bomb);
-		})->toThrow(YamlException::class, '/alias expansion/i');
+		})->toThrow(YamlException::class, 'alias expansion');
 	});
 
 it('enforces resource bounds and control guards', function () {
