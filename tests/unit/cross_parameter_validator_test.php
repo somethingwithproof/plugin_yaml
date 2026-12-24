@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Pack\PackManifest;
 use Somethingwithproof\Yaml\Validation\CrossParameterValidator;
@@ -30,13 +29,8 @@ use Somethingwithproof\Yaml\Validation\CrossParameterValidator;
  * Unit tests for CrossParameterValidator grounded in Yin et al. (ACM SOSP 2011),
  * covering both illegal single-field values and cross-parameter contradictions.
  */
-final class CrossParameterValidatorTest extends TestCase {
-	/**
-	 * Verify valid SNMPv2, SNMPv3 authPriv, intervals, and referential consistency pass cleanly.
-	 *
-	 * @return void
-	 */
-	public function testValidCascConfigPassesAllInvariants(): void {
+
+it('valid casc config passes all invariants', function () {
 		$doc = [
 			'apiVersion' => 'cacti.net/v1alpha1',
 			'kind'       => 'CactiConfig',
@@ -103,15 +97,10 @@ final class CrossParameterValidatorTest extends TestCase {
 			],
 		];
 
-		$this->assertSame([], CrossParameterValidator::validate($doc));
-	}
+		expect(CrossParameterValidator::validate($doc))->toBe([]);
+	});
 
-	/**
-	 * Verify SNMPv1/v2 and SNMPv3 cross-parameter contradictions are detected.
-	 *
-	 * @return void
-	 */
-	public function testDetectsSnmpCrossParameterContradictions(): void {
+it('detects snmp cross parameter contradictions', function () {
 		$doc = [
 			'kind' => 'CactiConfig',
 			'spec' => [
@@ -152,24 +141,19 @@ final class CrossParameterValidatorTest extends TestCase {
 		$errors = CrossParameterValidator::validate($doc);
 		$joined = implode("\n", $errors);
 
-		$this->assertStringContainsString('snmpVersion must be one of', $joined);
-		$this->assertStringContainsString('requires a non-empty community string', $joined);
-		$this->assertStringContainsString('must not combine SNMPv3 credentials', $joined);
-		$this->assertStringContainsString('SNMPv3 requires a non-empty username', $joined);
-		$this->assertStringContainsString('cannot be enabled without an authProtocol', $joined);
-		$this->assertStringContainsString('requires a non-empty privPassphrase', $joined);
-		$this->assertStringContainsString('must not declare a v1/v2 community string', $joined);
-		$this->assertStringContainsString('requires a non-empty authPassword', $joined);
-		$this->assertStringContainsString('privPassphrase is set while privProtocol is [None]', $joined);
-		$this->assertStringContainsString('authPassword is set while authProtocol is [None]', $joined);
-	}
+		expect($joined)->toContain('snmpVersion must be one of');
+		expect($joined)->toContain('requires a non-empty community string');
+		expect($joined)->toContain('must not combine SNMPv3 credentials');
+		expect($joined)->toContain('SNMPv3 requires a non-empty username');
+		expect($joined)->toContain('cannot be enabled without an authProtocol');
+		expect($joined)->toContain('requires a non-empty privPassphrase');
+		expect($joined)->toContain('must not declare a v1/v2 community string');
+		expect($joined)->toContain('requires a non-empty authPassword');
+		expect($joined)->toContain('privPassphrase is set while privProtocol is [None]');
+		expect($joined)->toContain('authPassword is set while authProtocol is [None]');
+	});
 
-	/**
-	 * Verify poller/cron interval, undeclared references, and plugin_yaml policy contradictions.
-	 *
-	 * @return void
-	 */
-	public function testDetectsIntervalReferenceAndPluginPolicyContradictions(): void {
+it('detects interval reference and plugin policy contradictions', function () {
 		$doc = [
 			'kind' => 'CactiConfig',
 			'spec' => [
@@ -217,22 +201,17 @@ final class CrossParameterValidatorTest extends TestCase {
 		$errors = CrossParameterValidator::validate($doc);
 		$joined = implode("\n", $errors);
 
-		$this->assertStringContainsString('must divide cron_interval', $joined);
-		$this->assertStringContainsString('undeclared site "ghost-site"', $joined);
-		$this->assertStringContainsString('undeclared poller "ghost-poller"', $joined);
-		$this->assertStringContainsString('undeclared template "ghost-template"', $joined);
-		$this->assertStringContainsString('undeclared device "ghost-device"', $joined);
-		$this->assertStringContainsString('unsupported policy "invalid-mode"', $joined);
-		$this->assertStringContainsString('duplicate pack name "dup-pack"', $joined);
-		$this->assertStringContainsString('lockSha256 requires a non-empty sourcePath', $joined);
-	}
+		expect($joined)->toContain('must divide cron_interval');
+		expect($joined)->toContain('undeclared site "ghost-site"');
+		expect($joined)->toContain('undeclared poller "ghost-poller"');
+		expect($joined)->toContain('undeclared template "ghost-template"');
+		expect($joined)->toContain('undeclared device "ghost-device"');
+		expect($joined)->toContain('unsupported policy "invalid-mode"');
+		expect($joined)->toContain('duplicate pack name "dup-pack"');
+		expect($joined)->toContain('lockSha256 requires a non-empty sourcePath');
+	});
 
-	/**
-	 * Verify Data Query, Template Bundle, and Monitoring Pack cross-parameter checks.
-	 *
-	 * @return void
-	 */
-	public function testDetectsDataQueryTemplateAndPackInvariants(): void {
+it('detects data query template and pack invariants', function () {
 		$dqErrors = CrossParameterValidator::validate([
 			'kind' => 'SnmpDataQuery',
 			'spec' => [
@@ -249,11 +228,11 @@ final class CrossParameterValidatorTest extends TestCase {
 		]);
 
 		$dqJoined = implode("\n", $dqErrors);
-		$this->assertStringContainsString('must not define script queryName', $dqJoined);
-		$this->assertStringContainsString('at least one field must have direction "input"', $dqJoined);
-		$this->assertStringContainsString('must have direction "input" or "input-output"', $dqJoined);
-		$this->assertStringContainsString('references undefined field "missingField"', $dqJoined);
-		$this->assertStringContainsString('requires spec.oidIndex', $dqJoined);
+		expect($dqJoined)->toContain('must not define script queryName');
+		expect($dqJoined)->toContain('at least one field must have direction "input"');
+		expect($dqJoined)->toContain('must have direction "input" or "input-output"');
+		expect($dqJoined)->toContain('references undefined field "missingField"');
+		expect($dqJoined)->toContain('requires spec.oidIndex');
 
 		$tplErrors = CrossParameterValidator::validate([
 			'kind' => 'CactiTemplateBundle',
@@ -264,24 +243,19 @@ final class CrossParameterValidatorTest extends TestCase {
 				],
 			],
 		]);
-		$this->assertStringContainsString('duplicate symbolic ref', implode("\n", $tplErrors));
-		$this->assertStringContainsString('dangling symbolic reference', implode("\n", $tplErrors));
+		expect(implode("\n", $tplErrors))->toContain('duplicate symbolic ref');
+		expect(implode("\n", $tplErrors))->toContain('dangling symbolic reference');
 
 		$packErrors = CrossParameterValidator::validate([
 			'kind'     => 'MonitoringPack',
 			'metadata' => ['cactiCompat' => '0.8.8'],
 			'spec'     => [],
 		]);
-		$this->assertStringContainsString('at least one template, dataQuery, or cascFragment', implode("\n", $packErrors));
-		$this->assertStringContainsString('below minimum supported Cacti 1.2.0', implode("\n", $packErrors));
-	}
+		expect(implode("\n", $packErrors))->toContain('at least one template, dataQuery, or cascFragment');
+		expect(implode("\n", $packErrors))->toContain('below minimum supported Cacti 1.2.0');
+	});
 
-	/**
-	 * Reject fractional poller/cron intervals and MonitoringPacks containing only blank entries.
-	 *
-	 * @return void
-	 */
-	public function testRejectsFractionalIntervalsAndBlankOnlyMonitoringPacks(): void {
+it('rejects fractional intervals and blank only monitoring packs', function () {
 		foreach ([30.5, '30.5', 30.0] as $fractional) {
 			$errors = CrossParameterValidator::validate([
 				'kind' => 'CactiConfig',
@@ -294,11 +268,11 @@ final class CrossParameterValidatorTest extends TestCase {
 					],
 				],
 			]);
-			$this->assertStringContainsString('must both be positive integers', implode("\n", $errors));
+			expect(implode("\n", $errors))->toContain('must both be positive integers');
 		}
 
 		// Valid integer and integer-string intervals continue to pass.
-		$this->assertSame([], CrossParameterValidator::validate([
+		expect(CrossParameterValidator::validate([
 			'kind' => 'CactiConfig',
 			'spec' => [
 				'settings' => [
@@ -308,7 +282,7 @@ final class CrossParameterValidatorTest extends TestCase {
 					],
 				],
 			],
-		]));
+		]))->toBe([]);
 
 		$blankPack = [
 			'apiVersion' => PackManifest::API_VERSION,
@@ -325,9 +299,9 @@ final class CrossParameterValidatorTest extends TestCase {
 		];
 
 		$packErrors = CrossParameterValidator::validate($blankPack);
-		$this->assertStringContainsString('at least one template, dataQuery, or cascFragment', implode("\n", $packErrors));
+		expect(implode("\n", $packErrors))->toContain('at least one template, dataQuery, or cascFragment');
 
-		$this->expectException(YamlException::class);
-		PackManifest::fromArray($blankPack);
-	}
-}
+		expect(static function () use ($blankPack): void {
+			PackManifest::fromArray($blankPack);
+		})->toThrow(YamlException::class);
+	});

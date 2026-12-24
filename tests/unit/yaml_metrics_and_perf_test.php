@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Unit;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Merge\FragmentMerger;
 use Somethingwithproof\Yaml\Merge\MergePolicy;
 use Somethingwithproof\Yaml\Metrics\YamlMetricsCollector;
@@ -33,13 +32,8 @@ use Somethingwithproof\Yaml\Settings;
  * Unit tests for YamlMetricsCollector, script-server formatting, and
  * multi-fragment indexed list merging edge cases.
  */
-final class YamlMetricsAndPerfTest extends TestCase {
-	/**
-	 * Verify Cacti script-server output formatting, audit fallback, and single-metric lookup.
-	 *
-	 * @return void
-	 */
-	public function testYamlMetricsCollectorRendersAllCactiFieldsAndHandlesErrors(): void {
+
+it('yaml metrics collector renders all cacti fields and handles errors', function () {
 		$pluginRoot = dirname(__DIR__, 2);
 		$service    = new YamlService(
 			Settings::fromRow([]),
@@ -71,27 +65,27 @@ final class YamlMetricsAndPerfTest extends TestCase {
 		);
 
 		$collected = $collector->collect();
-		$this->assertSame(3, $collected['packs_total']);
-		$this->assertSame(2, $collected['packs_valid']);
-		$this->assertGreaterThanOrEqual(1, $collected['schema_providers']);
-		$this->assertGreaterThanOrEqual(1, $collected['schema_properties']);
-		$this->assertSame(12.35, $collected['last_compile_ms']);
-		$this->assertSame(4.57, $collected['last_merge_ms']);
-		$this->assertSame(2, $collected['validation_errors']);
+		expect($collected['packs_total'])->toBe(3);
+		expect($collected['packs_valid'])->toBe(2);
+		expect($collected['schema_providers'])->toBeGreaterThanOrEqual(1);
+		expect($collected['schema_properties'])->toBeGreaterThanOrEqual(1);
+		expect($collected['last_compile_ms'])->toBe(12.35);
+		expect($collected['last_merge_ms'])->toBe(4.57);
+		expect($collected['validation_errors'])->toBe(2);
 
 		$line = $collector->render();
-		$this->assertStringContainsString('packs_total:3', $line);
-		$this->assertStringContainsString('packs_valid:2', $line);
-		$this->assertStringContainsString('schema_providers:' . $collected['schema_providers'], $line);
-		$this->assertStringContainsString('schema_properties:' . $collected['schema_properties'], $line);
-		$this->assertStringContainsString('last_compile_ms:12.35', $line);
-		$this->assertStringContainsString('last_merge_ms:4.57', $line);
-		$this->assertStringContainsString('validation_errors:2', $line);
+		expect($line)->toContain('packs_total:3');
+		expect($line)->toContain('packs_valid:2');
+		expect($line)->toContain('schema_providers:' . $collected['schema_providers']);
+		expect($line)->toContain('schema_properties:' . $collected['schema_properties']);
+		expect($line)->toContain('last_compile_ms:12.35');
+		expect($line)->toContain('last_merge_ms:4.57');
+		expect($line)->toContain('validation_errors:2');
 
 		// Verify single-metric selection and unknown field fallback.
-		$this->assertSame('3', $collector->render('packs_total'));
-		$this->assertSame('12.35', $collector->render('last_compile_ms'));
-		$this->assertSame('U', $collector->render('nonexistent_field'));
+		expect($collector->render('packs_total'))->toBe('3');
+		expect($collector->render('last_compile_ms'))->toBe('12.35');
+		expect($collector->render('nonexistent_field'))->toBe('U');
 
 		// Verify error path returns RRDtool unknown ('U') values rather than false zeros.
 		$failing = new YamlMetricsCollector(
@@ -100,19 +94,11 @@ final class YamlMetricsAndPerfTest extends TestCase {
 				throw new \RuntimeException('DB unavailable');
 			}
 		);
-		$this->assertSame(
-			'packs_total:U packs_valid:U schema_providers:U schema_properties:U last_compile_ms:U last_merge_ms:U validation_errors:U',
-			$failing->render()
-		);
-		$this->assertSame('U', $failing->render('packs_total'));
-	}
+		expect($failing->render())->toBe('packs_total:U packs_valid:U schema_providers:U schema_properties:U last_compile_ms:U last_merge_ms:U validation_errors:U');
+		expect($failing->render('packs_total'))->toBe('U');
+	});
 
-	/**
-	 * Verify in-process YamlService timings and validation error counters override audit fallbacks.
-	 *
-	 * @return void
-	 */
-	public function testYamlServiceRecordsCompileMergeAndValidationTelemetry(): void {
+it('yaml service records compile merge and validation telemetry', function () {
 		$pluginRoot = dirname(__DIR__, 2);
 		$service    = new YamlService(
 			Settings::fromRow([]),
@@ -129,9 +115,9 @@ final class YamlMetricsAndPerfTest extends TestCase {
 			file_put_contents($file, "apiVersion: cacti.net/v1alpha1\nkind: CactiConfig\nspec:\n  devices:\n    - hostname: r1\n      snmpVersion: 2\n");
 
 			$validation = $service->validateSource($file);
-			$this->assertFalse($validation['valid']);
-			$this->assertNotNull($service->lastMergeMs());
-			$this->assertGreaterThanOrEqual(1, $service->lastValidationErrors() ?? 0);
+			expect($validation['valid'])->toBeFalse();
+			expect($service->lastMergeMs())->not->toBeNull();
+			expect($service->lastValidationErrors() ?? 0)->toBeGreaterThanOrEqual(1);
 
 			$dqYaml = <<<'YAML'
 apiVersion: cacti.yaml/v1
@@ -152,44 +138,33 @@ spec:
       oid: .1.3.6.1.2.1.2.2.1.1
 YAML;
 			$compiled = $service->compileYaml($dqYaml);
-			$this->assertSame('SnmpDataQuery', $compiled['kind']);
-			$this->assertNotNull($service->lastCompileMs());
+			expect($compiled['kind'])->toBe('SnmpDataQuery');
+			expect($service->lastCompileMs())->not->toBeNull();
 
 			$collector = new YamlMetricsCollector($service, static fn (): array => [], static fn (): array => []);
 			$metrics   = $collector->collect();
-			$this->assertSame($service->lastCompileMs(), $metrics['last_compile_ms']);
-			$this->assertSame($service->lastMergeMs(), $metrics['last_merge_ms']);
-			$this->assertSame($service->lastValidationErrors(), $metrics['validation_errors']);
+			expect($metrics['last_compile_ms'])->toBe($service->lastCompileMs());
+			expect($metrics['last_merge_ms'])->toBe($service->lastMergeMs());
+			expect($metrics['validation_errors'])->toBe($service->lastValidationErrors());
 		} finally {
 			array_map('unlink', glob($dir . '/*') ?: []);
 			@rmdir($dir);
 		}
-	}
+	});
 
-	/**
-	 * Verify script-server entry file executes cleanly in script-server mode without side effects.
-	 *
-	 * @return void
-	 */
-	public function testScriptServerEntryPointFunctionAndNoSecrets(): void {
+it('script server entry point function and no secrets', function () {
 		$called_by_script_server = true;
 		require_once dirname(__DIR__, 2) . '/scripts/ss_yaml_stats.php';
-		$this->assertTrue(function_exists('ss_yaml_stats'));
+		expect(function_exists('ss_yaml_stats'))->toBeTrue();
 
 		$output = ss_yaml_stats();
-		$this->assertStringContainsString('packs_total:', $output);
-		$this->assertStringContainsString('validation_errors:', $output);
-		$this->assertStringNotContainsString('password', strtolower($output));
-		$this->assertStringNotContainsString('secret', strtolower($output));
-	}
+		expect($output)->toContain('packs_total:');
+		expect($output)->toContain('validation_errors:');
+		expect(strtolower($output))->not->toContain('password');
+		expect(strtolower($output))->not->toContain('secret');
+	});
 
-	/**
-	 * Verify IndexedList accumulator preserves natural-key order, nested list merging,
-	 * and graceful fallback when a later fragment introduces an unkeyed list item.
-	 *
-	 * @return void
-	 */
-	public function testIndexedListMergingAndFallbackSemantics(): void {
+it('indexed list merging and fallback semantics', function () {
 		$fragments = [
 			[
 				'source' => '01.yaml',
@@ -212,12 +187,12 @@ YAML;
 		];
 
 		$merged = FragmentMerger::mergeFragments($fragments, MergePolicy::STRICT, MergePolicy::LIST_MERGE_BY_KEY);
-		$this->assertCount(3, $merged['document']['devices']);
-		$this->assertSame('01', $merged['document']['devices'][0]['hostname']);
-		$this->assertSame('leading zero preserved', $merged['document']['devices'][0]['notes']);
-		$this->assertSame('1', $merged['document']['devices'][1]['hostname']);
-		$this->assertArrayNotHasKey('notes', $merged['document']['devices'][1]);
-		$this->assertSame('2', $merged['document']['devices'][2]['hostname']);
+		expect($merged['document']['devices'])->toHaveCount(3);
+		expect($merged['document']['devices'][0]['hostname'])->toBe('01');
+		expect($merged['document']['devices'][0]['notes'])->toBe('leading zero preserved');
+		expect($merged['document']['devices'][1]['hostname'])->toBe('1');
+		expect($merged['document']['devices'][1])->not->toHaveKey('notes');
+		expect($merged['document']['devices'][2]['hostname'])->toBe('2');
 
 		// Fallback when a later fragment drops the natural key (should append cleanly).
 		$fallbackFragments = [
@@ -226,7 +201,6 @@ YAML;
 			['source' => 'c.yaml', 'data' => ['items' => [['other' => 3]]]],
 		];
 		$fallback = FragmentMerger::mergeFragments($fallbackFragments, MergePolicy::OVERLAY, MergePolicy::LIST_MERGE_BY_KEY);
-		$this->assertCount(3, $fallback['document']['items']);
-		$this->assertSame(['other' => 3], $fallback['document']['items'][2]);
-	}
-}
+		expect($fallback['document']['items'])->toHaveCount(3);
+		expect($fallback['document']['items'][2])->toBe(['other' => 3]);
+	});

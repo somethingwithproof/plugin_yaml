@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Integration;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Pack\PackService;
 use Somethingwithproof\Yaml\Pages;
 use Somethingwithproof\Yaml\Query\DataQueryCompiler;
@@ -32,9 +31,8 @@ use Somethingwithproof\Yaml\Schema;
  * 3-tier RBAC realms, hook registration, real Cacti Data Query round-trips,
  * Monitoring Pack persistence, and decoupled ecosystem hooks.
  */
-final class MariaDbIntegrationTest extends TestCase {
-	/** Verify the POST check using a token issued by the installed Cacti version. */
-	public function testWebFormsValidateTheSubmittedCactiToken(): void {
+
+it('web forms validate the submitted cacti token', function () {
 		$saved = [$_SERVER, $_POST, $GLOBALS['csrf']];
 
 		try {
@@ -48,52 +46,46 @@ final class MariaDbIntegrationTest extends TestCase {
 				'secret'       => bin2hex(random_bytes(32)),
 			]);
 
-			$this->assertFalse(yaml_verify_csrf());
+			expect(yaml_verify_csrf())->toBeFalse();
 			$_POST[$GLOBALS['csrf']['input-name']] = csrf_get_tokens();
-			$this->assertTrue(yaml_verify_csrf());
+			expect(yaml_verify_csrf())->toBeTrue();
 		} finally {
 			[$_SERVER, $_POST, $GLOBALS['csrf']] = $saved;
 		}
-	}
+	});
 
-	/**
-	 * Verify schema, hooks, realms, Data Query round-trips, and pack persistence
-	 * against a live Cacti 1.2 MariaDB instance.
-	 *
-	 * @return void
-	 */
-	public function testSchemaHooksRealmsPackPersistenceAndStockQueryRoundTrip(): void {
+it('schema hooks realms pack persistence and stock query round trip', function () {
 		$schema = new Schema(false);
-		$this->assertTrue($schema->isCurrent());
-		$this->assertTrue($schema->hooksRegistered());
+		expect($schema->isCurrent())->toBeTrue();
+		expect($schema->hooksRegistered())->toBeTrue();
 
 		$realmCount = (int) db_fetch_cell_prepared('SELECT COUNT(*) FROM plugin_realms WHERE plugin = ?', ['yaml']);
-		$this->assertSame(count(Pages::realms()), $realmCount);
+		expect($realmCount)->toBe(count(Pages::realms()));
 
 		$service = yaml_service();
 
 		// 1. Live JSON Schema discovery includes plugin_yaml's static schema/yaml.schema.yaml.
 		$generated = $service->generateSchema();
-		$this->assertContains('yaml', $generated['plugins']);
-		$this->assertSame('https://json-schema.org/draft/2020-12/schema', $generated['schema']['$schema']);
+		expect($generated['plugins'])->toContain('yaml');
+		expect($generated['schema']['$schema'])->toBe('https://json-schema.org/draft/2020-12/schema');
 
 		// 2. Decompile and recompile real Cacti 1.2 stock SNMP and Script Data Queries.
 		$cactiRoot = rtrim((string) getenv('CACTI_PATH'), '/');
 		$ifXml     = file_get_contents($cactiRoot . '/resource/snmp_queries/interface.xml');
-		$this->assertIsString($ifXml);
+		expect($ifXml)->toBeString();
 
 		$ifYaml     = DataQueryCompiler::decompile($ifXml, 'resource/snmp_queries/interface.xml');
 		$ifCompiled = DataQueryCompiler::compileYaml($ifYaml);
-		$this->assertSame('SnmpDataQuery', $ifCompiled['kind']);
-		$this->assertStringContainsString('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>', $ifCompiled['xml']);
+		expect($ifCompiled['kind'])->toBe('SnmpDataQuery');
+		expect($ifCompiled['xml'])->toContain('<oid_index>.1.3.6.1.2.1.2.2.1.1</oid_index>');
 
 		$diskXml = file_get_contents($cactiRoot . '/resource/script_queries/unix_disk.xml');
-		$this->assertIsString($diskXml);
+		expect($diskXml)->toBeString();
 
 		$diskYaml     = DataQueryCompiler::decompile($diskXml, 'resource/script_queries/unix_disk.xml');
 		$diskCompiled = DataQueryCompiler::compileYaml($diskYaml);
-		$this->assertSame('ScriptDataQuery', $diskCompiled['kind']);
-		$this->assertStringContainsString('<query_name>device</query_name>', $diskCompiled['xml']);
+		expect($diskCompiled['kind'])->toBe('ScriptDataQuery');
+		expect($diskCompiled['xml'])->toContain('<query_name>device</query_name>');
 
 		// 3. Apply a Monitoring Pack against live MariaDB and verify persisted rows.
 		$packDir = sys_get_temp_dir() . '/cacti_yaml_int_pack_' . bin2hex(random_bytes(4));
@@ -125,44 +117,44 @@ YAML);
 
 			$plan  = $packService->plan($manifest);
 			$apply = $packService->apply($manifest, $plan['planHash'], 'ci', 'cli');
-			$this->assertTrue($apply['succeeded'], implode('; ', $apply['errors']));
+			expect($apply['succeeded'])->toBeTrue();
 
 			$packs   = $service->repository()->listPacks();
 			$queries = $service->repository()->listQueries();
 			$audits  = $service->repository()->getRecentAudits(10);
 
-			$this->assertCount(1, $packs);
-			$this->assertSame('ci-integration-pack', $packs[0]['name']);
-			$this->assertCount(1, $queries);
-			$this->assertSame('resource/snmp_queries/ci_int_if.xml', $queries[0]['output_file']);
-			$this->assertNotEmpty($audits);
+			expect($packs)->toHaveCount(1);
+			expect($packs[0]['name'])->toBe('ci-integration-pack');
+			expect($queries)->toHaveCount(1);
+			expect($queries[0]['output_file'])->toBe('resource/snmp_queries/ci_int_if.xml');
+			expect($audits)->not->toBeEmpty();
 
 			// 4. Verify Doctor checks and debug info pass against live compiled query XML checksum.
 			$checks = yaml_doctor_register_checks(['mode' => 'run', 'plugin' => 'yaml']);
-			$this->assertCount(3, $checks);
+			expect($checks)->toHaveCount(3);
 
 			foreach ($checks as $check) {
-				$this->assertStringStartsWith('yaml.', (string) ($check['id'] ?? ''));
-				$this->assertSame('yaml', $check['plugin'] ?? null);
-				$this->assertSame('ok', $check['status'] ?? null, ($check['id'] ?? '') . ': ' . ($check['message'] ?? ''));
+				expect((string) ($check['id'] ?? ''))->toStartWith('yaml.');
+				expect($check['plugin'] ?? null)->toBe('yaml');
+				expect($check['status'] ?? null)->toBe('ok', ($check['id'] ?? '') . ': ' . ($check['message'] ?? ''));
 			}
 
 			$debugInfo = yaml_doctor_register_debug_info(['plugin' => 'yaml']);
-			$this->assertCount(1, $debugInfo);
-			$this->assertSame('yaml.overview', $debugInfo[0]['id'] ?? null);
-			$this->assertSame('yaml', $debugInfo[0]['plugin'] ?? null);
+			expect($debugInfo)->toHaveCount(1);
+			expect($debugInfo[0]['id'] ?? null)->toBe('yaml.overview');
+			expect($debugInfo[0]['plugin'] ?? null)->toBe('yaml');
 
 			// 5. Verify decoupled CasC and API hooks operate cleanly without plugin_casc/plugin_rest installed.
 			$providers = yaml_casc_register_providers([]);
-			$this->assertIsArray($providers);
-			$this->assertArrayHasKey('yaml', $providers);
+			expect($providers)->toBeArray();
+			expect($providers)->toHaveKey('yaml');
 			$exportedState = ($providers['yaml']['export'])([]);
-			$this->assertCount(1, $exportedState['packs']);
+			expect($exportedState['packs'])->toHaveCount(1);
 
 			$apiResources = yaml_api_register_resources([]);
-			$this->assertCount(2, $apiResources);
-			$this->assertSame('yaml_view.php', $apiResources[0]['realm_read'] ?? null);
-			$this->assertIsArray($apiResources[0]['handlers'] ?? null);
+			expect($apiResources)->toHaveCount(2);
+			expect($apiResources[0]['realm_read'] ?? null)->toBe('yaml_view.php');
+			expect($apiResources[0]['handlers'] ?? null)->toBeArray();
 		} finally {
 			@unlink($cactiRoot . '/resource/snmp_queries/ci_int_if.xml');
 			@unlink($packDir . '/queries/ci_if.yaml');
@@ -171,11 +163,9 @@ YAML);
 			@rmdir($packDir . '/queries');
 			@rmdir($packDir);
 		}
-	}
-	/**
-	 * A rejected success audit must roll back installed files and all database rows.
-	 */
-	public function testPackRollsBackFilesAndDatabaseWhenAuditFails(): void {
+	});
+
+it('pack rolls back files and database when audit fails', function () {
 		$suffix = bin2hex(random_bytes(4));
 		$root = sys_get_temp_dir() . '/yaml_rollback_' . $suffix;
 		$packDir = $root . '/pack';
@@ -192,7 +182,7 @@ YAML);
 		$trigger = 'yaml_reject_audit_' . $suffix;
 		try {
 			$stock = file_get_contents(getenv('CACTI_PATH') . '/resource/snmp_queries/interface.xml');
-			$this->assertIsString($stock);
+			expect($stock)->toBeString();
 			file_put_contents($packDir . '/queries/a.yaml', DataQueryCompiler::decompile($stock, $outputA));
 			file_put_contents($packDir . '/queries/b.yaml', DataQueryCompiler::decompile($stock, $outputB));
 			$export = $service->export($packDir, $name);
@@ -204,27 +194,27 @@ YAML);
 			file_put_contents($cactiDir . '/' . $outputA, 'Existing query XML');
 			$plan = $service->plan($manifest);
 			db_execute('SET @yaml_audit_attempted = 0');
-			$this->assertSame([], $plan['errors']);
+			expect($plan['errors'])->toBe([]);
 
 			// A statement retry would succeed despite the transaction's first audit failure.
-			$this->assertTrue((bool) db_execute("CREATE TRIGGER $trigger BEFORE INSERT ON plugin_yaml_audit
+			expect((bool) db_execute("CREATE TRIGGER $trigger BEFORE INSERT ON plugin_yaml_audit
 				FOR EACH ROW BEGIN IF NEW.actor = '$name' AND COALESCE(@yaml_audit_attempted, 0) = 0 THEN
 				SET @yaml_audit_attempted = 1;
-				SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'Test audit unavailable'; END IF; END"));
+				SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'Test audit unavailable'; END IF; END"))->toBeTrue();
 			$apply = $service->apply($manifest, $plan['planHash'], $name);
-			$this->assertFalse($apply['succeeded']);
-			$this->assertStringContainsString('Cannot record the pack audit', implode(' ', $apply['errors']));
-			$this->assertSame([], $apply['writtenFiles']);
-			$this->assertSame('Existing query XML', file_get_contents($cactiDir . '/' . $outputA));
-			$this->assertFileDoesNotExist($cactiDir . '/' . $outputB);
-			$this->assertSame($oldLock, file_get_contents($lockfile));
-			$this->assertNull($repository->getPackByName($name));
-			$this->assertSame(0, (int) db_fetch_cell_prepared(
+			expect($apply['succeeded'])->toBeFalse();
+			expect(implode(' ', $apply['errors']))->toContain('Cannot record the pack audit');
+			expect($apply['writtenFiles'])->toBe([]);
+			expect(file_get_contents($cactiDir . '/' . $outputA))->toBe('Existing query XML');
+			expect($cactiDir . '/' . $outputB)->not->toBeFile();
+			expect(file_get_contents($lockfile))->toBe($oldLock);
+			expect($repository->getPackByName($name))->toBeNull();
+			expect((int) db_fetch_cell_prepared(
 				'SELECT COUNT(*) FROM plugin_yaml_queries WHERE output_file IN (?, ?)', [$outputA, $outputB]
-			));
-			$this->assertSame(0, (int) db_fetch_cell_prepared(
+			))->toBe(0);
+			expect((int) db_fetch_cell_prepared(
 				'SELECT COUNT(*) FROM plugin_yaml_audit WHERE actor = ?', [$name]
-			));
+			))->toBe(0);
 		} finally {
 			db_execute("DROP TRIGGER IF EXISTS $trigger");
 			foreach ([$cactiDir . '/' . $outputA, $cactiDir . '/' . $outputB, $packDir . '/pack.yaml',
@@ -237,6 +227,4 @@ YAML);
 				rmdir($path);
 			}
 		}
-	}
-
-}
+	});

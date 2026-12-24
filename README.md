@@ -118,7 +118,7 @@ A confirmed `CactiConfig` reload requires an enabled CasC version that provides 
 
 ```bash
 composer install
-vendor/bin/phpunit -c phpunit.xml
+composer test
 CACTI_PATH=/path/to/cacti vendor/bin/phpstan analyse -c phpstan.neon --memory-limit=1G --no-progress
 ```
 

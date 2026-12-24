@@ -21,7 +21,6 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Security;
 
-use PHPUnit\Framework\TestCase;
 use Somethingwithproof\Yaml\Codec\YamlException;
 use Somethingwithproof\Yaml\Codec\YamlParser;
 use Somethingwithproof\Yaml\Merge\PlaceholderParser;
@@ -35,13 +34,8 @@ use Somethingwithproof\Yaml\Template\TemplateDecompiler;
  * alias bombs, resource limits, XXE/DTD rejection, symlink/traversal defense,
  * and secret redaction.
  */
-final class YamlSecurityTest extends TestCase {
-	/**
-	 * Reject PHP object and custom executable YAML tags.
-	 *
-	 * @return void
-	 */
-	public function testRejectsExecutableAndPhpObjectTags(): void {
+
+it('rejects executable and php object tags', function () {
 		$payloads = [
 			"payload: !php/object 'O:8:\"stdClass\":0:{}'",
 			"payload: !!php/object 'O:8:\"stdClass\":0:{}'",
@@ -54,17 +48,12 @@ final class YamlSecurityTest extends TestCase {
 				YamlParser::parse($payload);
 				$this->fail('Expected YamlException for payload: ' . $payload);
 			} catch (YamlException $e) {
-				$this->assertNotEmpty($e->getMessage());
+				expect($e->getMessage())->not->toBeEmpty();
 			}
 		}
-	}
+	});
 
-	/**
-	 * Reject YAML billion-laughs exponential alias expansion payloads.
-	 *
-	 * @return void
-	 */
-	public function testRejectsBillionLaughsAliasBomb(): void {
+it('rejects billion laughs alias bomb', function () {
 		$bomb = <<<'YAML'
 a: &a ["lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol"]
 b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]
@@ -72,68 +61,58 @@ c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]
 d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]
 YAML;
 
-		$this->expectException(YamlException::class);
-		$this->expectExceptionMessageMatches('/alias expansion/i');
-		YamlParser::parse($bomb);
-	}
+		expect(static function () use ($bomb): void {
+			YamlParser::parse($bomb);
+		})->toThrow(YamlException::class, 'alias expansion');
+	});
 
-	/**
-	 * Enforce max bytes, max depth, max mapping keys, null-byte, and tab guards.
-	 *
-	 * @return void
-	 */
-	public function testEnforcesResourceBoundsAndControlGuards(): void {
+it('enforces resource bounds and control guards', function () {
 		$smallParser = new YamlParser(maxBytes: 64, maxDepth: 4, maxKeys: 5);
 
 		try {
 			$smallParser->parseDocument(str_repeat('a: 1' . "\n", 20));
 			$this->fail('Expected maxBytes rejection.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('maximum size', $e->getMessage());
+			expect($e->getMessage())->toContain('maximum size');
 		}
 
 		try {
 			$smallParser->parseDocument("a:\n  b:\n    c:\n      d:\n        e:\n          f: 1\n");
 			$this->fail('Expected maxDepth rejection.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('nesting depth', $e->getMessage());
+			expect($e->getMessage())->toContain('nesting depth');
 		}
 
 		try {
 			$smallParser->parseDocument("k1: 1\nk2: 2\nk3: 3\nk4: 4\nk5: 5\nk6: 6\n");
 			$this->fail('Expected maxKeys rejection.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('mapping key limit', $e->getMessage());
+			expect($e->getMessage())->toContain('mapping key limit');
 		}
 
 		try {
 			YamlParser::parse("key: val\0ue");
 			$this->fail('Expected null byte rejection.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('null bytes', $e->getMessage());
+			expect($e->getMessage())->toContain('null bytes');
 		}
 
 		try {
 			YamlParser::parse("key:\n\tchild: 1\n");
 			$this->fail('Expected tab indentation rejection.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('tabs', $e->getMessage());
+			expect($e->getMessage())->toContain('tabs');
 		}
-	}
+	});
 
-	/**
-	 * Reject XXE/DTD declarations in both template and Data Query XML decompilers.
-	 *
-	 * @return void
-	 */
-	public function testRejectsXxeAndDoctypeInXml(): void {
+it('rejects xxe and doctype in xml', function () {
 		$xxe = '<?xml version="1.0"?><!DOCTYPE cacti [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><cacti>&xxe;</cacti>';
 
 		try {
 			TemplateDecompiler::decompile($xxe);
 			$this->fail('Expected TemplateDecompiler to reject DOCTYPE/ENTITY.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('DOCTYPE', $e->getMessage());
+			expect($e->getMessage())->toContain('DOCTYPE');
 		}
 
 		$dqXxe = '<?xml version="1.0"?><!DOCTYPE interface [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><interface/>';
@@ -142,16 +121,11 @@ YAML;
 			DataQueryCompiler::decompile($dqXxe);
 			$this->fail('Expected DataQueryCompiler to reject DOCTYPE/ENTITY.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('DOCTYPE', $e->getMessage());
+			expect($e->getMessage())->toContain('DOCTYPE');
 		}
-	}
+	});
 
-	/**
-	 * Verify PathGuard refuses symlinks, parent traversal, and non-allowlisted query paths.
-	 *
-	 * @return void
-	 */
-	public function testPathGuardRefusesSymlinksTraversalAndUnapprovedOutputs(): void {
+it('path guard refuses symlinks traversal and unapproved outputs', function () {
 		$tmp = sys_get_temp_dir() . '/plugin_yaml_sec_' . bin2hex(random_bytes(4));
 		mkdir($tmp . '/sub', 0750, true);
 		file_put_contents($tmp . '/real.yaml', "a: 1\n");
@@ -162,41 +136,33 @@ YAML;
 				PathGuard::resolveConfined('../etc/passwd', $tmp);
 				$this->fail('Expected traversal rejection.');
 			} catch (YamlException $e) {
-				$this->assertStringContainsString('traversal', $e->getMessage());
+				expect($e->getMessage())->toContain('traversal');
 			}
 
 			try {
 				PathGuard::resolveConfined('sub/link.yaml', $tmp);
 				$this->fail('Expected symlink rejection.');
 			} catch (YamlException $e) {
-				$this->assertStringContainsString('symlink', $e->getMessage());
+				expect($e->getMessage())->toContain('symlink');
 			}
 
 			try {
 				PathGuard::validateQueryOutputPath('plugins/yaml/evil.xml');
 				$this->fail('Expected query output allowlist rejection.');
 			} catch (YamlException $e) {
-				$this->assertStringContainsString('must reside directly', $e->getMessage());
+				expect($e->getMessage())->toContain('must reside directly');
 			}
 
-			$this->assertSame(
-				'resource/snmp_queries/custom_if.xml',
-				PathGuard::validateQueryOutputPath('resource/snmp_queries/custom_if.xml')
-			);
+			expect(PathGuard::validateQueryOutputPath('resource/snmp_queries/custom_if.xml'))->toBe('resource/snmp_queries/custom_if.xml');
 		} finally {
 			@unlink($tmp . '/sub/link.yaml');
 			@unlink($tmp . '/real.yaml');
 			@rmdir($tmp . '/sub');
 			@rmdir($tmp);
 		}
-	}
+	});
 
-	/**
-	 * Verify PlaceholderParser redacts all secret keys, file placeholders, vault refs, and env defaults.
-	 *
-	 * @return void
-	 */
-	public function testSecretRedactionLeavesZeroSecretMaterial(): void {
+it('secret redaction leaves zero secret material', function () {
 		$doc = [
 			'devices' => [
 				[
@@ -214,35 +180,29 @@ YAML;
 
 		$redacted = PlaceholderParser::redact($doc);
 		$encoded  = json_encode($redacted);
-		$this->assertIsString($encoded);
+		expect($encoded)->toBeString();
 
-		$this->assertStringNotContainsString('s3cr3t-comm', $encoded);
-		$this->assertStringNotContainsString('super-auth-pass', $encoded);
-		$this->assertStringNotContainsString('super-priv-pass', $encoded);
-		$this->assertStringNotContainsString('fallbackSecret', $encoded);
-		$this->assertStringNotContainsString('/run/secrets/snmp_pass', $encoded);
-		$this->assertSame('${CACTI_ENV}', $redacted['devices'][0]['envPlain']);
-	}
+		expect($encoded)->not->toContain('s3cr3t-comm');
+		expect($encoded)->not->toContain('super-auth-pass');
+		expect($encoded)->not->toContain('super-priv-pass');
+		expect($encoded)->not->toContain('fallbackSecret');
+		expect($encoded)->not->toContain('/run/secrets/snmp_pass');
+		expect($redacted['devices'][0]['envPlain'])->toBe('${CACTI_ENV}');
+	});
 
-	/**
-	 * Enforce expanded nesting depth at every alias use site, including cache hits,
-	 * while allowing shallow uses of the same anchor.
-	 *
-	 * @return void
-	 */
-	public function testEnforcesExpandedDepthAtAliasUseIncludingCacheHits(): void {
+it('enforces expanded depth at alias use including cache hits', function () {
 		$parser = new YamlParser(maxDepth: 3);
 
 		// Shallow use (depth 1 + relative depth 1 = 2 <= 3) succeeds.
 		$shallow = $parser->parseDocument("a: &a [1]\nok: *a\n");
-		$this->assertSame([1], $shallow['ok']);
+		expect($shallow['ok'])->toBe([1]);
 
 		// Cache hit at depth 3 (depth 3 + relative depth 1 = 4 > 3) must fail.
 		try {
 			$parser->parseDocument("a: &a [1]\nok: *a\nb:\n  c:\n    d: *a\n");
 			$this->fail('Expected maxDepth rejection on cached alias use.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('nesting depth', $e->getMessage());
+			expect($e->getMessage())->toContain('nesting depth');
 		}
 
 		// First use directly at depth 3 (depth 3 + relative depth 1 = 4 > 3) must fail.
@@ -250,17 +210,11 @@ YAML;
 			$parser->parseDocument("a: &a [1]\nb:\n  c:\n    d: *a\n");
 			$this->fail('Expected maxDepth rejection on initial deep alias use.');
 		} catch (YamlException $e) {
-			$this->assertStringContainsString('nesting depth', $e->getMessage());
+			expect($e->getMessage())->toContain('nesting depth');
 		}
-	}
+	});
 
-	/**
-	 * Verify empty or null-byte XML is converted to YamlException while preserving libxml error state,
-	 * and scriptPath cannot smuggle shell metacharacters alongside valid Cacti path tokens.
-	 *
-	 * @return void
-	 */
-	public function testXmlEmptyInputRestoresLibxmlStateAndScriptPathBlocksSmuggledMetachars(): void {
+it('xml empty input restores libxml state and script path blocks smuggled metachars', function () {
 		$prevLibxml = libxml_use_internal_errors(false);
 
 		try {
@@ -269,19 +223,19 @@ YAML;
 					TemplateDecompiler::decompile($badXml);
 					$this->fail('Expected TemplateDecompiler to reject invalid XML.');
 				} catch (YamlException $e) {
-					$this->assertNotEmpty($e->getMessage());
+					expect($e->getMessage())->not->toBeEmpty();
 				}
 
-				$this->assertFalse(libxml_use_internal_errors());
+				expect(libxml_use_internal_errors())->toBeFalse();
 
 				try {
 					DataQueryCompiler::decompile($badXml);
 					$this->fail('Expected DataQueryCompiler to reject invalid XML.');
 				} catch (YamlException $e) {
-					$this->assertNotEmpty($e->getMessage());
+					expect($e->getMessage())->not->toBeEmpty();
 				}
 
-				$this->assertFalse(libxml_use_internal_errors());
+				expect(libxml_use_internal_errors())->toBeFalse();
 			}
 		} finally {
 			libxml_use_internal_errors($prevLibxml);
@@ -306,6 +260,5 @@ YAML;
 				],
 			],
 		]);
-		$this->assertStringContainsString('disallowed shell metacharacters', implode("\n", $scriptErrors));
-	}
-}
+		expect(implode("\n", $scriptErrors))->toContain('disallowed shell metacharacters');
+	});

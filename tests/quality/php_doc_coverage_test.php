@@ -21,52 +21,14 @@ declare(strict_types=1);
 
 namespace Somethingwithproof\Yaml\Tests\Quality;
 
-use PHPUnit\Framework\TestCase;
-
 /**
  * Enforces 100% PHPDoc coverage across every class, interface, trait, enum,
  * enum case, constant, property, method, and function in lib/ and setup.php.
  */
-final class PhpDocCoverageTest extends TestCase {
-	/**
-	 * Verify every declared PHP symbol in lib/ and setup.php has a PHPDoc block.
-	 *
-	 * @return void
-	 */
-	public function testAllSourceSymbolsHavePhpDoc(): void {
-		$root  = dirname(__DIR__, 2);
-		$files = [$root . '/setup.php'];
 
-		$iterator = new \RecursiveIteratorIterator(
-			new \RecursiveDirectoryIterator($root . '/lib', \FilesystemIterator::SKIP_DOTS)
-		);
-
-		foreach ($iterator as $file) {
-			if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
-				$files[] = $file->getPathname();
-			}
-		}
-
-		sort($files, SORT_STRING);
-		$missing = [];
-
-		foreach ($files as $path) {
-			$missing = array_merge($missing, $this->inspectFile($path, $root));
-		}
-
-		$this->assertSame([], $missing, "Symbols missing PHPDoc:\n" . implode("\n", $missing));
-	}
-
-	/**
-	 * Tokenize a single PHP source file and report declarations lacking a preceding T_DOC_COMMENT.
-	 *
-	 * @param string $path Absolute PHP source file path.
-	 * @param string $root Repository root for relative reporting.
-	 * @return list<string> Human-readable list of undocumented symbols.
-	 */
-	private function inspectFile(string $path, string $root): array {
+function wm_test_php_doc_coverage_test_inspectFile(string $path, string $root) {
 		$source = file_get_contents($path);
-		$this->assertIsString($source);
+		expect($source)->toBeString();
 
 		$rel        = ltrim(str_replace($root, '', $path), '/');
 		$tokens     = token_get_all($source);
@@ -105,16 +67,16 @@ final class PhpDocCoverageTest extends TestCase {
 			// 1. Class, interface, trait, enum declarations.
 			if (in_array($id, [T_CLASS, T_INTERFACE, T_TRAIT, T_ENUM], true)) {
 				// Skip ::class and anonymous classes (`new class`).
-				$prev = $this->prevSignificant($tokens, $i);
+				$prev = wm_test_php_doc_coverage_test_prevSignificant($tokens, $i);
 
 				if ($prev !== null && (is_array($prev) && in_array($prev[0], [T_DOUBLE_COLON, T_NEW], true))) {
 					continue;
 				}
 
-				$name = $this->nextIdentifier($tokens, $i);
+				$name = wm_test_php_doc_coverage_test_nextIdentifier($tokens, $i);
 
 				if ($name !== null) {
-					if (!$this->hasDocCommentBefore($tokens, $i)) {
+					if (!wm_test_php_doc_coverage_test_hasDocCommentBefore($tokens, $i)) {
 						$missing[] = sprintf('%s:%d %s %s', $rel, $line, strtolower($text), $name);
 					}
 
@@ -127,14 +89,14 @@ final class PhpDocCoverageTest extends TestCase {
 
 			// 2. Named functions and methods.
 			if ($id === T_FUNCTION) {
-				$name = $this->nextIdentifier($tokens, $i);
+				$name = wm_test_php_doc_coverage_test_nextIdentifier($tokens, $i);
 
 				// Closures have '(' right after function, not an identifier.
 				if ($name === null) {
 					continue;
 				}
 
-				if (!$this->hasDocCommentBefore($tokens, $i)) {
+				if (!wm_test_php_doc_coverage_test_hasDocCommentBefore($tokens, $i)) {
 					$missing[] = sprintf('%s:%d function %s()', $rel, $line, $name);
 				}
 
@@ -143,9 +105,9 @@ final class PhpDocCoverageTest extends TestCase {
 
 			// 3. Class / interface / enum constants.
 			if ($id === T_CONST && $typeDepths !== [] && end($typeDepths) === $braceDepth - 1) {
-				$name = $this->nextIdentifier($tokens, $i);
+				$name = wm_test_php_doc_coverage_test_nextIdentifier($tokens, $i);
 
-				if ($name !== null && !$this->hasDocCommentBefore($tokens, $i)) {
+				if ($name !== null && !wm_test_php_doc_coverage_test_hasDocCommentBefore($tokens, $i)) {
 					$missing[] = sprintf('%s:%d const %s', $rel, $line, $name);
 				}
 
@@ -154,9 +116,9 @@ final class PhpDocCoverageTest extends TestCase {
 
 			// 4. Enum cases.
 			if ($id === T_CASE && $typeDepths !== [] && end($inEnum) === true && end($typeDepths) === $braceDepth - 1) {
-				$name = $this->nextIdentifier($tokens, $i);
+				$name = wm_test_php_doc_coverage_test_nextIdentifier($tokens, $i);
 
-				if ($name !== null && !$this->hasDocCommentBefore($tokens, $i)) {
+				if ($name !== null && !wm_test_php_doc_coverage_test_hasDocCommentBefore($tokens, $i)) {
 					$missing[] = sprintf('%s:%d enum case %s', $rel, $line, $name);
 				}
 
@@ -165,11 +127,11 @@ final class PhpDocCoverageTest extends TestCase {
 
 			// 5. Class properties (direct members at class body depth).
 			if ($id === T_VARIABLE && $typeDepths !== [] && end($typeDepths) === $braceDepth - 1) {
-				$prev = $this->prevSignificant($tokens, $i);
+				$prev = wm_test_php_doc_coverage_test_prevSignificant($tokens, $i);
 
 				// Ensure this is a property declaration rather than a default value or parameter.
-				if ($this->isClassProperty($tokens, $i)) {
-					if (!$this->hasDocCommentBefore($tokens, $i)) {
+				if (wm_test_php_doc_coverage_test_isClassProperty($tokens, $i)) {
+					if (!wm_test_php_doc_coverage_test_hasDocCommentBefore($tokens, $i)) {
 						$missing[] = sprintf('%s:%d property %s', $rel, $line, $text);
 					}
 				}
@@ -179,14 +141,7 @@ final class PhpDocCoverageTest extends TestCase {
 		return $missing;
 	}
 
-	/**
-	 * Determine whether a T_VARIABLE token at class-body depth is a property declaration.
-	 *
-	 * @param array<int, mixed> $tokens Token stream.
-	 * @param int $index Variable token index.
-	 * @return bool
-	 */
-	private function isClassProperty(array $tokens, int $index): bool {
+function wm_test_php_doc_coverage_test_isClassProperty(array $tokens, int $index) {
 		for ($j = $index - 1; $j >= 0; $j--) {
 			$t = $tokens[$j];
 
@@ -212,14 +167,7 @@ final class PhpDocCoverageTest extends TestCase {
 		return false;
 	}
 
-	/**
-	 * Return the preceding non-whitespace, non-comment token.
-	 *
-	 * @param array<int, mixed> $tokens Token stream.
-	 * @param int $index Starting index.
-	 * @return mixed
-	 */
-	private function prevSignificant(array $tokens, int $index): mixed {
+function wm_test_php_doc_coverage_test_prevSignificant(array $tokens, int $index) {
 		for ($j = $index - 1; $j >= 0; $j--) {
 			$t = $tokens[$j];
 
@@ -233,14 +181,7 @@ final class PhpDocCoverageTest extends TestCase {
 		return null;
 	}
 
-	/**
-	 * Return the next identifier name immediately following a keyword (or null for closures).
-	 *
-	 * @param array<int, mixed> $tokens Token stream.
-	 * @param int $index Keyword token index.
-	 * @return ?string
-	 */
-	private function nextIdentifier(array $tokens, int $index): ?string {
+function wm_test_php_doc_coverage_test_nextIdentifier(array $tokens, int $index) {
 		$count = count($tokens);
 
 		for ($j = $index + 1; $j < $count; $j++) {
@@ -264,15 +205,7 @@ final class PhpDocCoverageTest extends TestCase {
 		return null;
 	}
 
-	/**
-	 * Walk backwards across declaration modifiers, types, and attributes to check
-	 * for a T_DOC_COMMENT immediately preceding the declaration.
-	 *
-	 * @param array<int, mixed> $tokens Token stream.
-	 * @param int $index Declaration keyword or property variable index.
-	 * @return bool
-	 */
-	private function hasDocCommentBefore(array $tokens, int $index): bool {
+function wm_test_php_doc_coverage_test_hasDocCommentBefore(array $tokens, int $index) {
 		$attrDepth = 0;
 
 		for ($j = $index - 1; $j >= 0; $j--) {
@@ -331,4 +264,27 @@ final class PhpDocCoverageTest extends TestCase {
 
 		return false;
 	}
-}
+
+it('all source symbols have php doc', function () {
+		$root  = dirname(__DIR__, 2);
+		$files = [$root . '/setup.php'];
+
+		$iterator = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator($root . '/lib', \FilesystemIterator::SKIP_DOTS)
+		);
+
+		foreach ($iterator as $file) {
+			if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
+				$files[] = $file->getPathname();
+			}
+		}
+
+		sort($files, SORT_STRING);
+		$missing = [];
+
+		foreach ($files as $path) {
+			$missing = array_merge($missing, wm_test_php_doc_coverage_test_inspectFile($path, $root));
+		}
+
+		expect($missing)->toBe([], "Symbols missing PHPDoc:\n" . implode("\n", $missing));
+	});
